@@ -11,44 +11,54 @@ import glob
 import argparse
 import time
 
-# Days a trial is given to register a linked next-phase trial before absence of a link is read as
-# failure. The previous value was six months, taken against datetime.now().
+# How long a trial is given to register a linked next-phase trial before the absence of a link is
+# read as failure ("Recent trial" inside the window, "Failure" / "Not sure" after it).
 #
-# Six months is short relative to the process being measured. On the 2014-2016 cohorts, where nearly
-# a decade of follow-up makes the observed latency close to the true one, the median time from
-# completion to registration of the linked next-phase trial is 469 days in Phase 1, 648 in Phase 2
-# and 720 in Phase 3. A six-month window therefore records a large majority of trials that will link
-# as having failed, and does so disproportionately for the most recent cohorts, which have had the
-# least time. Defaults below are the per-phase medians, rounded; --censoring_window_days overrides
-# them with a single value for all phases, and 183 reproduces the previous behaviour exactly.
-DEFAULT_CENSORING_WINDOW_DAYS = {
+# 'legacy' (the default) is the released rule, unchanged: six calendar months before the as-of date,
+# pd.DateOffset(months=6). A no-flag run reproduces the released labels.
+#
+# 'per_phase' is opt-in. On the 2014-2016 cohorts, where nearly a decade of follow-up makes the
+# observed latency close to the true one, the median time from completion to registration of the
+# linked next-phase trial is 469 days in Phase 1, 648 in Phase 2 and 720 in Phase 3, so six months
+# records many trials that will still link as unlinked. A wider window only helps if "Recent trial"
+# abstains, though: under lfs.py --lf_polarity legacy it votes failure, so widening the window would
+# turn "Not sure" abstentions into failure votes. lfs.py therefore refuses a per_phase linkage file
+# unless --lf_polarity abstain is set.
+CENSORING_WINDOWS = ('legacy', 'per_phase')
+LEGACY_CENSORING_WINDOW = '6 months'
+PER_PHASE_CENSORING_WINDOW_DAYS = {
     'early_phase1': 469, 'phase1': 469, 'phase1/phase2': 469,
     'phase2': 648, 'phase2/phase3': 648,
     'phase3': 720, 'phase4': 720,
 }
-LEGACY_CENSORING_WINDOW_DAYS = 183
 
 
-def _censoring_window(phase, override=None):
-    if override is not None:
-        return int(override)
-    return DEFAULT_CENSORING_WINDOW_DAYS.get(phase, LEGACY_CENSORING_WINDOW_DAYS)
+def censoring_cutoff(trial_phase, as_of_date, window='legacy'):
+    """(cutoff, label) for one trial. A trial completed after the cutoff is too recent to judge.
+    Under 'per_phase' the window is that of the trial's OWN phase (the phase being labeled), not of
+    the next phase it would link to."""
+    if window == 'legacy':
+        return as_of_date - pd.DateOffset(months=6), LEGACY_CENSORING_WINDOW
+    if window == 'per_phase':
+        if trial_phase not in PER_PHASE_CENSORING_WINDOW_DAYS:
+            raise ValueError(f'no per-phase censoring window for phase {trial_phase!r}')
+        days = PER_PHASE_CENSORING_WINDOW_DAYS[trial_phase]
+        return as_of_date - pd.Timedelta(days=days), f'{days} days'
+    raise ValueError(f'censoring window must be one of {CENSORING_WINDOWS}, got {window!r}')
 
 
-def link_outcome(linked, positive_edge, completion_date, trial_phase, as_of_date, override=None):
-    """Linkage label for one trial. The censoring window is the window of the trial's OWN phase
-    (the phase being labeled), not of the next phase it would link to."""
-    window_days = _censoring_window(trial_phase, override)
-    censor_before = as_of_date - pd.Timedelta(days=window_days)
+def link_outcome(linked, positive_edge, completion_date, trial_phase, as_of_date, window='legacy'):
+    """Linkage label for one trial, and the window that produced it."""
+    cutoff, window_label = censoring_cutoff(trial_phase, as_of_date, window)
     if linked and positive_edge:
-        return 'Success', window_days
-    if completion_date > censor_before:
-        return 'Recent trial', window_days
-    return ('Not sure' if linked else 'Failure'), window_days
+        return 'Success', window_label
+    if completion_date > cutoff:
+        return 'Recent trial', window_label
+    return ('Not sure' if linked else 'Failure'), window_label
 
 
 def get_trial_linkage_weak_outcome_labels(save_path, trial_linkage_path, as_of_date=None,
-                                          censoring_window_days=None):
+                                          censoring_window='legacy'):
     if not os.path.exists(save_path):
         os.makedirs(save_path)
     
@@ -196,17 +206,17 @@ def get_trial_linkage_weak_outcome_labels(save_path, trial_linkage_path, as_of_d
         for i in tqdm(range(adj_matrix.shape[1])):
             trial = index_to_trial_map[f'{phase} connected'][i]
             trial_linkage_outcome_labels[trial] = {}
-            # The window comes from the labeled trial's own phase. `phase` here is the target
-            # phase it would link to, which is why it must not be used for the lookup.
-            outcome, window_days = link_outcome(
+            # Under 'per_phase' the window comes from the labeled trial's own phase. `phase` here is
+            # the target phase it would link to, which is why it must not be used for the lookup.
+            outcome, window_label = link_outcome(
                 linked=np.sum(adj_matrix[:,i]) > 0,
                 positive_edge=any(edge_values[:,i] > 0),
                 completion_date=datetime.strptime(trial_info[trial]['completion_date'], '%Y-%m-%d'),
                 trial_phase=trial_info[trial]['phase'],
                 as_of_date=current_date,
-                override=censoring_window_days)
+                window=censoring_window)
             trial_linkage_outcome_labels[trial]['outcome'] = outcome
-            windows_used.add((trial_info[trial]['phase'], window_days))
+            windows_used.add((trial_info[trial]['phase'], window_label))
                 
             # get additional info (use connected phase)
             for ph in phase_connect[phase]:
@@ -223,7 +233,7 @@ def get_trial_linkage_weak_outcome_labels(save_path, trial_linkage_path, as_of_d
             # Provenance, so a downstream user can tell which as-of date and window produced
             # this label without having to know when the pipeline was run.
             trial_linkage_outcome_labels[trial]['as_of_date'] = current_date.strftime('%Y-%m-%d')
-            trial_linkage_outcome_labels[trial]['censoring_window_days'] = window_days
+            trial_linkage_outcome_labels[trial]['censoring_window'] = window_label
             trial_linkage_outcome_labels[trial]['weakly connected next phase'] = []
             if any(adj_matrix[:,i] == 1) and not any(edge_values[:,i] > 0):
                 connected_target_index = np.where(adj_matrix[:,i] == 1)
@@ -231,7 +241,7 @@ def get_trial_linkage_weak_outcome_labels(save_path, trial_linkage_path, as_of_d
                     temp_dict = {'trial':index_to_trial_map[phase][index],'cross_encoder_score':edge_values[index,i]}
                     trial_linkage_outcome_labels[trial]['weakly connected next phase'].append(temp_dict)
                     
-        print(f'  as-of date {current_date:%Y-%m-%d}, censoring windows used (phase, days): {sorted(windows_used)}')
+        print(f'  as-of date {current_date:%Y-%m-%d}, censoring windows used (phase, window): {sorted(windows_used)}')
         # convert the outcome labels to a dataframe
         outcome_df = pd.DataFrame.from_dict(trial_linkage_outcome_labels,orient='index').reset_index()
         print(f'Saving outcome labels for {phase_names} of size {outcome_df.shape}')
@@ -262,7 +272,7 @@ def get_trial_linkage_weak_outcome_labels(save_path, trial_linkage_path, as_of_d
         merge_dict[trial]['phase'] = trial_1_dict['phase'].iloc[0]
         # Carry the provenance columns through the merge; both rows come from the same trial and
         # the same run, so they must agree.
-        for col in ('as_of_date', 'censoring_window_days'):
+        for col in ('as_of_date', 'censoring_window'):
             assert trial_1_dict[col].iloc[0] == trial_2_dict[col].iloc[0], (trial, col)
             merge_dict[trial][col] = trial_1_dict[col].iloc[0]
         
@@ -335,11 +345,12 @@ if __name__ == '__main__':
     parser.add_argument('--as_of_date', type=str, default=None,
                         help='YYYY-MM-DD the labels are cut as of. Defaults to today, but pass it '
                              'explicitly for a reproducible release: it is recorded in the output.')
-    parser.add_argument('--censoring_window_days', type=int, default=None,
-                        help='Days a trial is given to register a linked next-phase trial before '
-                             'the absence of one is read as failure. Defaults to the per-phase '
-                             'medians in DEFAULT_CENSORING_WINDOW_DAYS; pass 183 to reproduce the '
-                             'previous six-month behaviour.')
+    parser.add_argument('--censoring_window', type=str, default='legacy', choices=list(CENSORING_WINDOWS),
+                        help="How long a trial is given to register a linked next-phase trial before "
+                             "the absence of one is read as failure. 'legacy' (default) is the "
+                             "released six calendar months. 'per_phase' uses the measured medians in "
+                             "PER_PHASE_CENSORING_WINDOW_DAYS and must be paired with lfs.py "
+                             "--lf_polarity abstain.")
     args = parser.parse_args()
 
     as_of_date = datetime.strptime(args.as_of_date, '%Y-%m-%d') if args.as_of_date else None
@@ -352,7 +363,7 @@ if __name__ == '__main__':
     save_path = os.path.join(trial_linkage_path,'outcome_labels') # Path to save the extracted outcome labels, a outcome_labels path in the trial linkage folder
     print(f'Extracting outcome labels for trial linkage from {trial_linkage_path} to {save_path}')
     get_trial_linkage_weak_outcome_labels(save_path, trial_linkage_path, as_of_date=as_of_date,
-                                          censoring_window_days=args.censoring_window_days)
+                                          censoring_window=args.censoring_window)
     
 
 # 3

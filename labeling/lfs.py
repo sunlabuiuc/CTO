@@ -191,6 +191,41 @@ def lf_stock_price(path):
     df = reorder_columns(df, ['nct_id', 'lf'])
     return df
     
+#: The released linkage censoring window (extract_outcome_from_trial_linkage.py --censoring_window legacy).
+LEGACY_LINKAGE_WINDOW = '6 months'
+
+
+def check_linkage_window_polarity(df, polarity):
+    """Refuse a linkage file cut with a wider-than-released window under legacy polarity.
+
+    A wider window (extract_outcome_from_trial_linkage.py --censoring_window per_phase) moves linked
+    trials without a positive edge from 'Not sure' (abstain) to 'Recent trial'. Under 'legacy'
+    polarity 'Recent trial' votes failure, so that pairing turns abstentions into failure votes, the
+    opposite of what the wider window is for. Files without the provenance column (every released
+    file) were cut with the legacy window and pass."""
+    if polarity != 'legacy' or 'censoring_window' not in df.columns:
+        return
+    wider = sorted(set(df['censoring_window'].dropna().astype(str)) - {LEGACY_LINKAGE_WINDOW})
+    if wider:
+        raise ValueError(
+            f'linkage file was cut with censoring window(s) {wider}, not the released '
+            f'{LEGACY_LINKAGE_WINDOW!r}. Under --lf_polarity legacy its "Recent trial" rows vote failure, '
+            f'which turns abstentions into failure votes. Use --lf_polarity abstain with this file, or '
+            f're-extract the linkage labels with --censoring_window legacy.')
+
+
+def linkage_provenance(link_df):
+    """(as_of_date, {phase: censoring window}) recorded in a linkage file, or (None, None) for a file
+    without provenance columns. Asserts one as-of date per file and one window per phase."""
+    if not {'as_of_date', 'censoring_window'} <= set(link_df.columns):
+        return None, None
+    as_of_vals = link_df['as_of_date'].dropna().unique()
+    assert len(as_of_vals) == 1, f'linkage file mixes as-of dates: {as_of_vals}'
+    per_phase = link_df.dropna(subset=['censoring_window']).groupby('phase')['censoring_window'].unique()
+    assert all(len(v) == 1 for v in per_phase), f'more than one censoring window within a phase: {per_phase.to_dict()}'
+    return str(as_of_vals[0]), {str(ph): str(v[0]) for ph, v in per_phase.items()}
+
+
 def lf_linkage(path, polarity='legacy'):
     # extract_outcome_from_trial_linkage.py emits four outcome values. Under 'legacy' every value not
     # listed (including 'Recent trial', the category it creates for trials that have not yet had time
@@ -198,6 +233,7 @@ def lf_linkage(path, polarity='legacy'):
     # trial' abstains, and an unhandled value fails loudly rather than silently becoming a failure.
     _check_polarity(polarity)
     df = pd.read_csv(path, low_memory=False)
+    check_linkage_window_polarity(df, polarity)
     df.rename(columns={'nctid': 'nct_id'}, inplace=True)
     if polarity == 'legacy':
         df['lf'] = 0
@@ -738,20 +774,12 @@ if __name__=='__main__':
     # of that is currently recoverable from the artifacts. Written next to the labels rather than
     # into them so the CSV schema is unchanged for existing consumers.
     # The linkage side of the label: one as-of date per run, one censoring window per phase.
-    link_df = pd.read_csv(args.LINKAGE_PATH, low_memory=False)
-    linkage_as_of, linkage_windows = None, None
-    if {'as_of_date', 'censoring_window_days'} <= set(link_df.columns):
-        as_of_vals = link_df['as_of_date'].dropna().unique()
-        assert len(as_of_vals) == 1, f'linkage file mixes as-of dates: {as_of_vals}'
-        linkage_as_of = str(as_of_vals[0])
-        per_phase = link_df.dropna(subset=['censoring_window_days']).groupby('phase')['censoring_window_days'].unique()
-        assert all(len(v) == 1 for v in per_phase), f'more than one censoring window within a phase: {per_phase.to_dict()}'
-        linkage_windows = {str(ph): int(v[0]) for ph, v in per_phase.items()}
+    linkage_as_of, linkage_windows = linkage_provenance(pd.read_csv(args.LINKAGE_PATH, low_memory=False))
     run_config = {
         'label_mode': args.label_mode,
         'lf_polarity': args.lf_polarity,
         'linkage_as_of_date': linkage_as_of,
-        'linkage_censoring_window_days_by_phase': linkage_windows,
+        'linkage_censoring_window_by_phase': linkage_windows,
         'lf_duplication': args.lf_duplication,
         'hint_splits': list(hint_splits),
         'override_mode': args.override_mode,

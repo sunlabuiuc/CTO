@@ -20,7 +20,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from lfs import (count_hint_cols, hint_train_lf, lf_column_names, lf_gpt, lf_linkage, lf_pvalues,
-                 lf_results_reported, lf_status, split_hint_supervision)
+                 lf_results_reported, lf_status, linkage_provenance, split_hint_supervision)
 
 ABSTAIN, FAILURE, SUCCESS = -1, 0, 1
 
@@ -75,6 +75,35 @@ def test_linkage_rejects_an_unmapped_outcome(tmp_path):
 
     with pytest.raises(AssertionError, match="unmapped linkage outcome"):
         lf_linkage(path, polarity="abstain")
+
+
+def _linkage_with_windows(tmp_path, windows):
+    rows = [(f"NCT0{i}", "Recent trial", "phase1", "2024-01-01", w) for i, w in enumerate(windows)]
+    return _csv(tmp_path, "linkage.csv", rows, ["nctid", "outcome", "phase", "as_of_date", "censoring_window"])
+
+
+def test_per_phase_linkage_file_is_refused_under_legacy_polarity(tmp_path):
+    """A per-phase window under legacy polarity turns 'Not sure' abstentions into failure votes."""
+    path = _linkage_with_windows(tmp_path, ["469 days"])
+    with pytest.raises(ValueError, match="turns abstentions into failure votes"):
+        lf_linkage(path)
+    assert (lf_linkage(path, polarity="abstain")["lf"] == ABSTAIN).all()
+
+
+def test_legacy_window_file_passes_under_legacy_polarity(tmp_path):
+    path = _linkage_with_windows(tmp_path, ["6 months", "6 months"])
+    assert (lf_linkage(path)["lf"] == FAILURE).all()
+
+
+def test_linkage_provenance_reads_one_window_per_phase(tmp_path):
+    rows = [("NCT01", "Failure", "phase1", "2024-01-01", "469 days"),
+            ("NCT02", "Failure", "phase2", "2024-01-01", "648 days"),
+            ("NCT03", "Success", "phase2", "2024-01-01", "648 days")]
+    df = pd.DataFrame(rows, columns=["nctid", "outcome", "phase", "as_of_date", "censoring_window"])
+    assert linkage_provenance(df) == ("2024-01-01", {"phase1": "469 days", "phase2": "648 days"})
+    assert linkage_provenance(df.drop(columns=["censoring_window"])) == (None, None)  # released files
+    with pytest.raises(AssertionError, match="more than one censoring window"):
+        linkage_provenance(df.assign(censoring_window=["469 days", "648 days", "6 months"]))
 
 
 # --------------------------------------------------------------------------- lf_results_reported
