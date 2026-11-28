@@ -115,7 +115,7 @@ def _run_cli(monkeypatch, argv):
 def test_cli_requires_openai_key(tmp_path, monkeypatch):
     monkeypatch.delenv('OPENAI_API_KEY', raising=False)
     with pytest.raises(ValueError, match='Please set the OPENAI_API_KEY'):
-        _run_cli(monkeypatch, ['--save_path', str(tmp_path)])
+        _run_cli(monkeypatch, ['--save_path', str(tmp_path), '--backend', 'openai'])
 
 
 def test_cli_requires_azure_key(tmp_path, monkeypatch):
@@ -138,6 +138,8 @@ def fake_openai(monkeypatch):
     def client_class(kind):
         def make(**kwargs):
             client = _FakeClient(['{"outcome": "success"}'] * 5)
+            served = [types.SimpleNamespace(id='Qwen/Qwen3.8-27B')]
+            client.models = types.SimpleNamespace(list=lambda: types.SimpleNamespace(data=served))
             made.append((kind, kwargs, client))
             return client
         return make
@@ -158,7 +160,7 @@ def _cli_layout(tmp_path):
 def test_cli_uses_openai_key_from_environment(tmp_path, monkeypatch, fake_openai):
     save_path = _cli_layout(tmp_path)
     monkeypatch.setenv('OPENAI_API_KEY', 'sk-test')
-    _run_cli(monkeypatch, ['--save_path', str(tmp_path)])
+    _run_cli(monkeypatch, ['--save_path', str(tmp_path), '--backend', 'openai'])
     [(kind, kwargs, client)] = fake_openai
     assert (kind, kwargs) == ('openai', {'api_key': 'sk-test'})
     assert [c['model'] for c in client.calls] == ['gpt-3.5-turbo']   # only NCT002 is in the update list
@@ -192,3 +194,77 @@ def test_request_carries_the_filled_prompt_not_the_template(tmp_path):
     assert 'Primary endpoint met with p<0.001.' in content
     for placeholder in ('[NCT ID]', '[CLINICAL TRIAL TITLE]', '[ABSTRACT]'):
         assert placeholder not in content
+
+
+# ---------- local models through vLLM ----------
+
+def test_vllm_request_options_follow_the_model_card():
+    plain = get_llm_predictions.request_options('vllm', thinking=False, seed=0, json_mode=True, max_tokens=4096)
+    assert plain == {
+        'temperature': 0.7, 'top_p': 0.8, 'presence_penalty': 1.5, 'max_tokens': 4096, 'seed': 0,
+        'response_format': {'type': 'json_object'},
+        'extra_body': {'top_k': 20, 'min_p': 0.0, 'chat_template_kwargs': {'enable_thinking': False}},
+    }
+    thinking = get_llm_predictions.request_options('vllm', thinking=True)
+    assert (thinking['temperature'], thinking['top_p'], thinking['presence_penalty']) == (1.0, 0.95, 0.0)
+    assert thinking['extra_body']['chat_template_kwargs'] == {'enable_thinking': True}
+    assert 'response_format' not in thinking and 'seed' not in thinking
+    assert get_llm_predictions.request_options('vllm', temperature=0.0)['temperature'] == 0.0
+
+
+def test_hosted_request_options_keep_the_original_temperature():
+    assert get_llm_predictions.request_options('openai') == {'temperature': 0.2}
+    assert get_llm_predictions.request_options('azure', temperature=0.5, max_tokens=100) == \
+        {'temperature': 0.5, 'max_tokens': 100}
+
+
+def test_answer_text_drops_a_think_block():
+    msg = types.SimpleNamespace(content='<think>\nweighing p-values\n</think>\n\n {"outcome": "fail"} ')
+    assert get_llm_predictions.answer_text(msg) == '{"outcome": "fail"}'
+    assert get_llm_predictions.answer_text(types.SimpleNamespace(content=None)) == ''
+
+
+def test_main_sends_the_given_options_and_runs_concurrently(tmp_path):
+    ids = [f'NCT{i:03d}' for i in range(8)]
+    top2, save_path = _layout(tmp_path, [_row(n) for n in ids])
+    client = _FakeClient(['{"outcome": "success"}'] * 8)
+    options = get_llm_predictions.request_options('vllm', seed=3)
+    results = get_llm_predictions.main(top2, save_path, 'Qwen/Qwen3.8-27B', client, upd_nct=None,
+                                       options=options, concurrency=4)
+    assert results == ['json'] * 8                       # upd_nct=None means every trial
+    assert sorted(os.listdir(save_path)) == [f'{n}_gpt_response.json' for n in ids]
+    for call in client.calls:
+        assert call['seed'] == 3 and call['extra_body']['top_k'] == 20 and 'temperature' in call
+
+
+def test_cli_vllm_backend_uses_the_local_server(tmp_path, monkeypatch, fake_openai):
+    save_path = _cli_layout(tmp_path)
+    ids_file = tmp_path / 'pilot.txt'
+    ids_file.write_text('NCT001\n')
+    monkeypatch.delenv('LLM_API_KEY', raising=False)
+    _run_cli(monkeypatch, ['--save_path', str(tmp_path), '--base_url', 'http://gpu-box:8000/v1',
+                           '--nct_ids', str(ids_file), '--seed', '7', '--max_tokens', '2048'])
+    [(kind, kwargs, client)] = fake_openai
+    assert (kind, kwargs) == ('openai', {'base_url': 'http://gpu-box:8000/v1', 'api_key': 'EMPTY'})
+    [call] = client.calls                                 # --nct_ids overrides the update list
+    assert call['model'] == 'Qwen/Qwen3.8-27B' and call['seed'] == 7 and call['max_tokens'] == 2048
+    assert call['extra_body']['chat_template_kwargs'] == {'enable_thinking': False}
+    assert os.listdir(save_path) == ['NCT001_gpt_response.json']
+    with open(tmp_path / 'llm_predictions_on_pubmed' / 'llm_run_config.json') as f:
+        config = json.load(f)
+    assert config['backend'] == 'vllm' and config['model'] == 'Qwen/Qwen3.8-27B'
+    assert config['served_models'] == ['Qwen/Qwen3.8-27B'] and config['thinking'] is False
+    assert config['request_options']['seed'] == 7 and config['nct_ids'] == str(ids_file)
+
+
+def test_cli_vllm_backend_refuses_a_model_the_server_does_not_serve(tmp_path, monkeypatch, fake_openai):
+    _cli_layout(tmp_path)
+    with pytest.raises(ValueError, match='is not served at'):
+        _run_cli(monkeypatch, ['--save_path', str(tmp_path), '--model', 'Qwen/Other'])
+
+
+def test_read_nct_ids_from_csv_or_text(tmp_path):
+    (tmp_path / 'ids.csv').write_text('nct_id,label\nNCT1,1\nNCT2,0\n')
+    (tmp_path / 'ids.txt').write_text('NCT3\n\nNCT4\n')
+    assert get_llm_predictions.read_nct_ids(str(tmp_path / 'ids.csv')) == ['NCT1', 'NCT2']
+    assert get_llm_predictions.read_nct_ids(str(tmp_path / 'ids.txt')) == ['NCT3', 'NCT4']

@@ -4,6 +4,10 @@ import pandas as pd
 from tqdm import tqdm
 import argparse
 
+# Raw LLM outcome strings -> the outcome names written to pubmed_gpt_outcomes.csv (anything else -> NaN).
+OUTCOME_NAMES = {'unsure': 'Not sure', 'Unsure': 'Not sure', 'success': 'Success', 'Success': 'Success',
+                 'partial success': 'Success', 'Fail': 'Failure', 'fail': 'Failure', 'failure': 'Failure'}
+
 
 def outcome_from_text(text):
     '''Pull the "outcome" value out of an LLM reply that was saved as text because it was not valid JSON.'''
@@ -52,7 +56,7 @@ def main(gpt_decisions_path,top_2_pubmed_path):
     print(f'Number of trials with outcomes: {len(merged_pd)}')
     
     # save csv file
-    merged_pd['outcome'] = merged_pd['outcome'].map({'unsure': 'Not sure', 'Unsure': 'Not sure', 'success': 'Success', 'Success': 'Success', 'partial success': 'Success', 'Fail': 'Failure', 'fail': 'Failure', 'failure': 'Failure'})
+    merged_pd['outcome'] = merged_pd['outcome'].map(OUTCOME_NAMES)
     save_path = top_2_pubmed_path.replace('top_2_extracted_pubmed_articles.csv','')
     merged_pd.to_csv(os.path.join(save_path,'pubmed_gpt_outcomes.csv'), index=False)
     

@@ -17,7 +17,9 @@
 #   DATA_PATH        CTTI flat-file folder (every stage except download)
 #   SAVE_PATH        working folder for intermediate and final outputs
 #   NCBI_API_KEY, NCBI_EMAIL                     pubmed stage
-#   AZURE_OPENAI_* / OPENAI_API_KEY              pubmed stage, see llm_prediction_on_pubmed/README.md
+#   LLM_BASE_URL (http://localhost:8000/v1), LLM_MODEL (Qwen/Qwen3.8-27B), LLM_BACKEND (vllm)   pubmed stage;
+#     start the local server first with llm_prediction_on_pubmed/serve_local_llm.sh, or set
+#     LLM_BACKEND=openai|azure with OPENAI_API_KEY / AZURE_OPENAI_* (see llm_prediction_on_pubmed/README.md)
 #   SERPAPI_API_KEY                              news stage
 #   EMBED_GPU_IDS (0), EMBED_WORKERS (1), LINK_GPU_IDS (0), LINK_WORKERS (1)    linkage stage
 #   AS_OF_DATE (YYYY-MM-DD, default today)       linkage stage; pass it for a reproducible release
@@ -45,7 +47,8 @@ stage_pubmed() {
     echo "Retrieving the top 2 relevant abstracts"
     python llm_prediction_on_pubmed/retrieve_top2_abstracts.py --data_path "$DATA_PATH" --save_path "$SAVE_PATH"
     echo "Obtaining LLM predictions"
-    python llm_prediction_on_pubmed/get_llm_predictions.py --save_path "$SAVE_PATH" --azure
+    python llm_prediction_on_pubmed/get_llm_predictions.py --save_path "$SAVE_PATH" \
+        --backend "${LLM_BACKEND:-vllm}" ${LLM_MODEL:+--model "$LLM_MODEL"}
     python llm_prediction_on_pubmed/clean_and_extract_final_outcomes.py --save_path "$SAVE_PATH"
 }
 
