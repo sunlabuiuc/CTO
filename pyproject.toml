@@ -1,0 +1,21 @@
+# Tool configuration only; the repository is a set of scripts, not an installable package.
+
+[tool.ruff]
+extend-exclude = ["*.ipynb"]
+
+[tool.ruff.lint]
+# Pyflakes (unused or undefined names, redefinitions) and bare except.
+select = ["F", "E722"]
+
+[tool.pytest.ini_options]
+testpaths = [
+    "labeling",
+    "clinical_trial_linkage",
+    "llm_prediction_on_pubmed",
+    "news_headlines",
+    "stock_price",
+    "baselines",
+    "tutorials",
+    "test_download_ctti.py",
+]
+addopts = "-q --import-mode=importlib"

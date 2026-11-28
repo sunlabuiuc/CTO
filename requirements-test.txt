@@ -1,0 +1,11 @@
+# Light dependency set for the offline test suite (CI installs a CPU build of torch first, which snorkel needs).
+pandas
+numpy
+scikit-learn
+snorkel
+tqdm
+xmltodict
+lxml
+matplotlib
+pytest
+ruff

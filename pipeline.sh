@@ -1,70 +1,118 @@
-DATA_PATH=/shared/rsaas/CTO/ctti_11_06_2025
-SAVE_PATH=/shared/rsaas/CTO/andy
+#!/usr/bin/env bash
+# Rebuild the CTO weak labels, one stage at a time or several in order.
+#
+#   DATA_PATH=/data/ctti SAVE_PATH=/data/cto ./pipeline.sh pubmed linkage labels
+#   ./pipeline.sh            # prints this help
+#
+# Stages, in pipeline order:
+#   download     download the latest CTTI (AACT) flat files into SAVE_PATH
+#   pubmed       PubMed abstracts -> top-2 abstracts per trial -> LLM outcome predictions
+#   linkage      trial linkage across phases, outcome extraction, FDA Orange Book matching (GPU)
+#   news         news headlines through SerpAPI, then sentiment (takes weeks at full scale)
+#   stocks       stock prices and post-completion slopes
+#   amendments   protocol amendment counts
+#   labels       labeling functions and the label model (lfs.py)
+#
+# Configuration comes from the environment. Secrets are never stored in this file.
+#   DATA_PATH        CTTI flat-file folder (every stage except download)
+#   SAVE_PATH        working folder for intermediate and final outputs
+#   NCBI_API_KEY, NCBI_EMAIL                     pubmed stage
+#   AZURE_OPENAI_* / OPENAI_API_KEY              pubmed stage, see llm_prediction_on_pubmed/README.md
+#   SERPAPI_API_KEY                              news stage
+#   EMBED_GPU_IDS (0), EMBED_WORKERS (1), LINK_GPU_IDS (0), LINK_WORKERS (1)    linkage stage
+#   AS_OF_DATE (YYYY-MM-DD, default today)       linkage stage; pass it for a reproducible release
+#   TICKERS_PATH (stock_price/tickers.csv)       stocks stage
+#   labels stage: HINT_PATH, CTO_GOLD_PATH, LABELS_AND_TICKERS_PATH, STUDIES_WITH_NEWS_PATH are required;
+#     GPT_PATH and LINKAGE_PATH default to the pubmed and linkage outputs under SAVE_PATH;
+#     LABEL_MODES (RF) is a space-separated list, e.g. "RF DP"; SKIP_LIST is passed to lfs.py if set.
+set -euo pipefail
+cd "$(dirname "$0")"
 
+usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
+need() { for v in "$@"; do [ -n "${!v:-}" ] || { echo "error: set $v (see ./pipeline.sh)" >&2; exit 1; }; done; }
 
-# # Downloading CTTI new data
-# echo "Downloading CTTI new data"
-# python download_ctti.py --save_path $SAVE_PATH 
+stage_download() {
+    need SAVE_PATH
+    python download_ctti.py --save_path "$SAVE_PATH"
+}
 
+stage_pubmed() {
+    need DATA_PATH SAVE_PATH NCBI_API_KEY
+    echo "Extracting PubMed abstracts referenced by CTTI"
+    python llm_prediction_on_pubmed/extract_pubmed_abstracts.py --data_path "$DATA_PATH" --save_path "$SAVE_PATH"
+    echo "Searching PubMed for trials CTTI does not reference"
+    python llm_prediction_on_pubmed/extract_pubmed_abstracts_through_search.py --data_path "$DATA_PATH" --save_path "$SAVE_PATH"
+    echo "Retrieving the top 2 relevant abstracts"
+    python llm_prediction_on_pubmed/retrieve_top2_abstracts.py --data_path "$DATA_PATH" --save_path "$SAVE_PATH"
+    echo "Obtaining LLM predictions"
+    python llm_prediction_on_pubmed/get_llm_predictions.py --save_path "$SAVE_PATH" --azure
+    python llm_prediction_on_pubmed/clean_and_extract_final_outcomes.py --save_path "$SAVE_PATH"
+}
 
-# ========================= Getting LLM predictions on Pubmed data =========================
-# echo "Getting LLM predictions on Pubmed data"
-# echo "Extracting and Updating Pubmed data"
-# python ./llm_prediction_on_pubmed/extract_pubmed_abstracts.py --data_path $DATA_PATH --save_path $SAVE_PATH #--dev
-# echo "Search Pubmed and extract abstracts"
-# python ./llm_prediction_on_pubmed/extract_pubmed_abstracts_through_search.py --data_path $DATA_PATH --save_path $SAVE_PATH #--dev
-# echo "Retrieving top 2 relevant abstracts"
-# python ./llm_prediction_on_pubmed/retrieve_top2_abstracts.py --data_path $DATA_PATH --save_path $SAVE_PATH #--dev
-# echo "Obtaining LLM predictions"
-# python ./llm_prediction_on_pubmed/get_llm_predictions.py  --save_path $SAVE_PATH --azure #--dev
-# python ./llm_prediction_on_pubmed/clean_and_extract_final_outcomes.py --save_path $SAVE_PATH
+stage_linkage() {
+    need DATA_PATH SAVE_PATH
+    echo "Downloading and processing the FDA Orange Book and drug dictionary"
+    python clinical_trial_linkage/download_data.py --save_path "$SAVE_PATH"
+    python clinical_trial_linkage/process_drugbank.py --save_path "$SAVE_PATH"
+    python clinical_trial_linkage/create_drug_mapping.py --save_path "$SAVE_PATH"
+    echo "Extracting trial info and trial embeddings"
+    python clinical_trial_linkage/extract_trial_info.py --data_path "$DATA_PATH" --save_path "$SAVE_PATH"
+    python clinical_trial_linkage/get_embedding_for_trial_linkage.py --save_path "$SAVE_PATH" \
+        --num_workers "${EMBED_WORKERS:-1}" --gpu_ids "${EMBED_GPU_IDS:-0}"
+    for phase in phase4 phase3 phase2/phase3 phase2; do
+        echo "Linking trials to $phase"
+        python clinical_trial_linkage/create_trial_linkage.py --save_path "$SAVE_PATH" --target_phase "$phase" \
+            --num_workers "${LINK_WORKERS:-1}" --gpu_ids "${LINK_GPU_IDS:-0}"
+    done
+    echo "Extracting outcomes from the trial linkage"
+    python clinical_trial_linkage/extract_outcome_from_trial_linkage.py --save_path "$SAVE_PATH" \
+        ${AS_OF_DATE:+--as_of_date "$AS_OF_DATE"}
+    echo "Matching Phase 3 trials to FDA approvals"
+    python clinical_trial_linkage/match_fda_approvals.py --save_path "$SAVE_PATH"
+}
 
+stage_news() {
+    need DATA_PATH SAVE_PATH SERPAPI_API_KEY
+    # The sentiment model is the script default, whose lowercase labels the LF mapping expects.
+    for mode in get_news process_news; do
+        python news_headlines/get_news.py --mode "$mode" --CTTI_PATH "$DATA_PATH" \
+            --SAVE_NEWS_LOG_PATH "$SAVE_PATH/news_headlines/news_logs/" \
+            --SAVE_STUDY_NEWS_PATH "$SAVE_PATH/news_headlines/news_lfs.csv"
+    done
+}
 
-# ========================= Getting Clinical Trial Linkage ========================
-# echo "Getting Clinical Trial Linkage"
+stage_stocks() {
+    need DATA_PATH SAVE_PATH
+    python stock_price/get_stocks.py --CTTI_PATH "$DATA_PATH" --TICKERS_PATH "${TICKERS_PATH:-stock_price/tickers.csv}" \
+        --SAVE_STOCKS_PATH "$SAVE_PATH/stock_data.csv.zip" --SAVE_STOCKS_SLOPES_PATH "$SAVE_PATH/stock_labels.csv"
+}
 
-# echo "Downloading FDA orange book and drug code dictionary"
-# python ./clinical_trial_linkage/download_data.py --save_path $SAVE_PATH   # centralize the links in the .sh
-# echo "Processing FDA orange book and drug code dictionary"
-# python ./clinical_trial_linkage/process_drugbank.py --save_path $SAVE_PATH
-# python ./clinical_trial_linkage/create_drug_mapping.py --save_path $SAVE_PATH
+stage_amendments() {
+    need DATA_PATH SAVE_PATH
+    python stock_price/scrape_amendments.py --CTTI_PATH "$DATA_PATH" --SAVE_PATH "$SAVE_PATH/amendment_counts.csv" --years 2
+}
 
-# echo "Extracting trial info and trial embeddings"
-# python ./clinical_trial_linkage/extract_trial_info.py --data_path $DATA_PATH --save_path $SAVE_PATH #--dev
-# python ./clinical_trial_linkage/get_embedding_for_trial_linkage.py --save_path $SAVE_PATH --num_workers 8 --gpu_ids 0,1,2 #--dev
+stage_labels() {
+    need DATA_PATH SAVE_PATH HINT_PATH CTO_GOLD_PATH LABELS_AND_TICKERS_PATH STUDIES_WITH_NEWS_PATH
+    local gpt="${GPT_PATH:-$SAVE_PATH/llm_predictions_on_pubmed/pubmed_gpt_outcomes.csv}"
+    local linkage="${LINKAGE_PATH:-$SAVE_PATH/clinical_trial_linkage/trial_linkages/outcome_labels/Merged_all_trial_linkage_outcome_df__FDA_updated.csv}"
+    local thresholds="$SAVE_PATH/lf_each_thresh.csv" first=1
+    # The first mode tunes the per-phase LF thresholds; later modes reuse them.
+    for mode in ${LABEL_MODES:-RF}; do
+        python labeling/lfs.py --get_thresholds="$([ $first = 1 ] && echo True || echo False)" \
+            --LF_EACH_THRESH_PATH="$thresholds" --CTTI_PATH="$DATA_PATH" --HINT_PATH="$HINT_PATH" \
+            --LABELS_AND_TICKERS_PATH="$LABELS_AND_TICKERS_PATH" --GPT_PATH="$gpt" --LINKAGE_PATH="$linkage" \
+            --STUDIES_WITH_NEWS_PATH="$STUDIES_WITH_NEWS_PATH" --CTO_GOLD_PATH="$CTO_GOLD_PATH" \
+            --label_mode="$mode" --SAVE_PATH="$SAVE_PATH" ${SKIP_LIST:+--SKIP_LIST="$SKIP_LIST"}
+        first=0
+    done
+}
 
-
-# echo 'Linking Clinical Trials across phases'
-# echo 'Phase 4'
-# python ./clinical_trial_linkage/create_trial_linkage.py --save_path $SAVE_PATH --target_phase 'phase4' --num_workers 1 --gpu_ids 4 #--dev
-# echo 'Phase 3'
-# python ./clinical_trial_linkage/create_trial_linkage.py --save_path $SAVE_PATH --target_phase 'phase3' --num_workers 1 --gpu_ids 4 #--dev
-# echo 'Phase 2/ Phase 3'
-# python ./clinical_trial_linkage/create_trial_linkage.py --save_path $SAVE_PATH --target_phase 'phase2/phase3' --num_workers 1 --gpu_ids 4 #--dev
-# echo 'Phase 2'
-# python ./clinical_trial_linkage/create_trial_linkage.py --save_path $SAVE_PATH --target_phase 'phase2' --num_workers 1 --gpu_ids 4 #--dev
-
-# echo 'Extract outcomes from Clinical Trial Linkage'
-# python ./clinical_trial_linkage/extract_outcome_from_trial_linkage.py --save_path $SAVE_PATH
-# echo 'Matching with FDA orange book'
-# python ./clinical_trial_linkage/match_fda_approvals.py --save_path $SAVE_PATH #--dev
-
-
-# ========================= News ========================
-# skip for now due to quota limits
-# python ./news_headlines/get_news.py --mode=get_news --continue_from_prev_log=True --CTTI_PATH=$DATA_PATH --SENTIMENT_MODEL="cardiffnlp/twitter-roberta-base-sentiment-latest" --SAVE_NEWS_LOG_PATH=$SAVE_PATH/news_headlines/ --SAVE_STUDY_NEWS_PATH=$SAVE_PATH/news.csv
-
-# # ========================= Stock prices =======================
-# echo "Updating stock prices and computing slopes"
-# # Ensure tickers.csv exists under SAVE_PATH (adjust path as needed)
-# python ./stock_price/get_stocks.py --CTTI_PATH $DATA_PATH --TICKERS_PATH ./stock_price/tickers.csv --SAVE_STOCKS_PATH $SAVE_PATH/stock_data.csv.zip --SAVE_STOCKS_SLOPES_PATH $SAVE_PATH/stock_labels.csv
-
-# ========================= Amendments ========================
-python ./stock_price/scrape_amendments.py --CTTI_PATH $DATA_PATH --SAVE_PATH $SAVE_PATH/amendment_counts.csv --years 2
-
-# # ========================= Lpdate :abels =================
-# python labeling/lfs.py --get_thresholds=True --LF_EACH_THRESH_PATH=$LF_EACH_THRESH_PATH --CTTI_PATH=$CTTI_PATH --HINT_PATH=$HINT_PATH --LABELS_AND_TICKERS_PATH=$LABELS_AND_TICKERS_PATH --GPT_PATH=$GPT_PATH --LINKAGE_PATH=$LINKAGE_PATH --STUDIES_WITH_NEWS_PATH=$STUDIES_WITH_NEWS_PATH --label_mode=$label_mode --CTO_GOLD_PATH=$CTO_GOLD_PATH --SAVE_PATH=$SAVE_PATH --SKIP_LIST="['new_headlines']"
-
-# # # Labeling
-# # cd ..
-# # python arrange_labels.py --save_path $SAVE_PATH
+[ $# -gt 0 ] || { usage; exit 0; }
+for stage in "$@"; do
+    case "$stage" in
+        download|pubmed|linkage|news|stocks|amendments|labels) "stage_$stage" ;;
+        -h|--help) usage ;;
+        *) echo "error: unknown stage '$stage'" >&2; usage >&2; exit 1 ;;
+    esac
+done
