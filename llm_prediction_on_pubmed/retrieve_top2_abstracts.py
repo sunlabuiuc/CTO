@@ -1,49 +1,32 @@
 '''
-Psuedo code for the GPT-4 extraction model
+Pseudo code for the GPT extraction pipeline (this script does steps 2 and 3)
 1. Extract pubmed articles
 2. Filter out articles
-    - Filter articles in the frame of a year after the trial and anytime before the trial
-    - Only consider derived and results articles.
+    - Keep articles published up to five years after trial completion, or anytime before it
+    - Only consider derived, results and search-result articles.
 3. Extract top 2 similar article based on trial title and abstract title
 4. Feed to GPT to obtain following:
     - description of the trial
     - Features of the trial
     - Outcome prediction ('success' ,'fail' or 'unsure')
     - QA on the trial (Question shouldn't be related to the trial outcome)
-
-#Additional features to extract
-- Extract the number of references per trial for each category
-- Number of publications after trial completion
-- Number of publications before trial completion
 '''
 
-from ast import arg
-from hmac import new
-import json
 import glob
-from turtle import update
-from numpy import save
-from torch import ne
 from tqdm import tqdm
-from sentence_transformers import SentenceTransformer, util,models
 import os
 import time
 import pandas as pd
 import argparse
-from support_functions import extract_study_basic_info,filter_articles,extract_similar_pubmed_articles
+from support_functions import extract_study_basic_info, filter_articles, extract_similar_pubmed_articles
 import numpy as np
 
 
-
 def main(data_path,save_path,dev = False):
-    # read extracted pubmed_articles
+    from sentence_transformers import SentenceTransformer, models
+
+    # read extracted pubmed articles from the parent of save_path
     pubmed_path = '/'.join(save_path.split('/')[0:-1])
-    
-    
-    
-    
-    
-    # read extracted pubmed articles      
     pubmed_files = glob.glob(os.path.join(pubmed_path,'extracted_pubmed','*_pubmed_abs.json'))
     print(f"Total number of pubmed files: {len(pubmed_files)}")
     embeddings = models.Transformer(
@@ -54,11 +37,8 @@ def main(data_path,save_path,dev = False):
     # Create sentence-transformers model
     model = SentenceTransformer(modules=[embeddings, pooling])
 
-
-
     # Extract basic information from the study info file
     trial_basic_info = extract_study_basic_info(os.path.join(data_path,'studies.txt'), info_to_extract = ['official_title','start_date','completion_date'])
-
 
     # Extract top 2 similar articles based on trial title and abstract title and create a dataframe
     new_rows = []
@@ -73,19 +53,12 @@ def main(data_path,save_path,dev = False):
     
     updated_nct_id = []
     new_nct_id =[]
-    # # read data frame and append the rows to new_rows
-    # pubmed_df = pd.read_csv('./top_2_extracted_pubmed_articles.csv')
-    # print(len(pubmed_df))
-    # for i in range(len(pubmed_df)):
-    #     new_rows.append(pubmed_df.iloc[i].to_dict())
 
-    # for development mode 
+    # for development mode
     num = 0
-    
+
     for jsonfile in tqdm(pubmed_files):
         nct_id = jsonfile.split('/')[-1].split('_')[0]
-        # if nct_id in pubmed_df['nct_id'].values:
-        #     continue
         filtered_articles_list = filter_articles(nct_id, trial_basic_info, pubmed_files)
         if len(filtered_articles_list) == 0:  # if no articles are found for the trial
             continue
@@ -107,24 +80,8 @@ def main(data_path,save_path,dev = False):
             row[f'top_{k}_similar_article_PMID'] = article['PMID']
             row[f'top_{k}_similar_article_PMCID'] = article['PMC ID']
             row[f'top_{k}_similar_article_author_affiliation'] = article['Author(s) Affiliation']
-            
-        # Get counts of the references or pubmed articles per trial
-        # for json_file in pubmed_files:
-        #     if nct_id not in json_file:
-        #         continue
-        #     with open(json_file, 'r') as f:
-        #         pubmed_all_data = json.load(f)
-        #         f.close()
-        
-        # # Get article counts for ['background','derived','result']
-        # for article_type in ['background','derived','result']:
-        #     row[article_type] = 0
-        #     for article in pubmed_all_data['References']:
-        #         if article['Reference type'].lower() == article_type:
-        #             row[article_type] += 1
-                    
-        # check if the PMID is in the new_rows
-        # check if the ncit_id exists in the new_rows
+
+        # check if the nct_id exists in the new_rows, and if so whether its top 2 PMIDs changed
         if top_2_exists:
             nct_id_exists = False
             for i in range(len(new_rows)):
@@ -147,7 +104,7 @@ def main(data_path,save_path,dev = False):
                         updated_nct_id.append(nct_id)
                     else:
                         continue
-                except:
+                except Exception:  # the new row has only one article (no top_2 PMID)
                     new_rows.remove(prev_row)
                     new_rows.append(row)
                     updated_nct_id.append(nct_id)
@@ -163,12 +120,8 @@ def main(data_path,save_path,dev = False):
         if dev and num == 550:
             print('Development mode: break')
             break
-        
-        # if len(new_rows) % 10000 == 0:
-        #     pubmed_df = pd.DataFrame(new_rows)  
-        #     pubmed_df.to_csv('./top_2_extracted_pubmed_articles.csv', index = False)
-            
-    pubmed_df = pd.DataFrame(new_rows)  
+
+    pubmed_df = pd.DataFrame(new_rows)
     pubmed_df.to_csv('./top_2_extracted_pubmed_articles.csv', index = False)
     
     # log all updated nct_id with date to log file
@@ -181,20 +134,16 @@ def main(data_path,save_path,dev = False):
             f.write(f'Updated {len(updated_nct_id)} nct_id: {updated_nct_id}\n')
             f.write('Following nct_ids are new:\n')
             f.write(f'New {len(new_nct_id)} nct_id: {new_nct_id}\n')
-            f.close()
         print(f'{time.ctime()}: Updated {len(updated_nct_id)} nct_id: {updated_nct_id}')
         print(f'{time.ctime()}: New {len(new_nct_id)} nct_id: {new_nct_id}')
         print('Top 2 similar articles updated')
     else:
         print('Top 2 similar articles extracted')
-        
-        
         with open(f'{log_path}/logs/pubmed_reference_logs.txt', 'a') as f:
             f.write('====================\n')
             f.write(f'Update time: {time.ctime()}\n')
             f.write('Top 2 similar articles extracted\n')
             f.write(f'Numeber of nct_ids: {len(new_nct_id)}\n')
-            f.close()
         print(f'{time.ctime()}: New {len(new_nct_id)} nct_id: {new_nct_id}')
         print('Top 2 similar articles extracted')
     
@@ -202,15 +151,12 @@ def main(data_path,save_path,dev = False):
     upd_new_nct_id_list = new_nct_id + updated_nct_id
     
     # save the list as a .npy file
-    np.save(f'./updated_new_nct_id.npy', upd_new_nct_id_list)
-    # 
-#     # break
+    np.save('./updated_new_nct_id.npy', upd_new_nct_id_list)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--data_path', type=str, default=None , help='Path to the CITI data folder')
-    # parser.add_argument('--pubmed_path', type=str, default=None , help='Path to the extracted pubmed data')
     parser.add_argument('--save_path', type=str, default= None, help='Path to save the extracted data')
     parser.add_argument('--dev', action='store_true', help='Run in development mode')
     
@@ -221,15 +167,11 @@ if __name__ == '__main__':
     if args.save_path is None:
         raise ValueError('Please provide the path to main folder where extracted pubmed data is saved')
     
-    data_path = args.data_path
-    # pubmed_path = args.pubmed_path
-    args.save_path = os.path.join(args.save_path,'llm_predictions_on_pubmed')
+    # resolve both paths before changing directory; main() reads them after the chdir
+    data_path = os.path.abspath(args.data_path)
+    args.save_path = os.path.join(os.path.abspath(args.save_path),'llm_predictions_on_pubmed')
     if not os.path.exists(args.save_path):
         os.makedirs(args.save_path)
-    
-    # os.chdir(args.pubmed_path)
-    os.chdir(args.save_path)
 
-    # main(data_path,pubmed_path)
+    os.chdir(args.save_path)
     main(data_path,args.save_path,args.dev)
-    

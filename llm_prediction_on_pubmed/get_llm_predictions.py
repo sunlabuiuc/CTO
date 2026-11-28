@@ -1,25 +1,18 @@
-from tkinter import N
-from token import OP
-from turtle import up
-from support_functions import init_api
 import pandas as pd
 import json
 import os
 from tqdm import tqdm
-# from llama_index.llms.azure_openai import AzureOpenAI
-# from llama_index.llms.openai import OpenAI
-# from llama_index.core import Settings
-from openai import OpenAI, AzureOpenAI
 import argparse
-from dotenv import load_dotenv
 import numpy as np
 import time
 
 
-
 def main(top_2_pubmed_path,save_path,model_name,llm, upd_nct = None, dev = False, azure = False, temperature=0.2):
-
-
+    '''
+    Ask the LLM about every trial in upd_nct that has at least one top-2 abstract, and save each reply to
+    save_path as <nct_id>_gpt_response.json (or .txt when the reply is not valid JSON).
+    llm is an OpenAI or AzureOpenAI client; azure is unused here.
+    '''
     # read csv file
     pubmed_df = pd.read_csv(top_2_pubmed_path)
     print('length of pubmed_df:',len(pubmed_df))
@@ -86,8 +79,6 @@ Begin!
 '''
 
     # get gpt decision for each trial in the dataframe
-
-
     num = 0
     new_nctid_list = []
     upd_nctid_list = []
@@ -96,7 +87,7 @@ Begin!
             # check if the nct_id is in the updated nct_ids
             if nct_id not in upd_nct:
                 continue
-            if row['top_1_similar_article_title'] == '' or row['top_1_similar_article_title'] == None:
+            if row['top_1_similar_article_title'] == '' or row['top_1_similar_article_title'] is None:
                 print('No similar article found for:', nct_id)
                 continue 
             
@@ -106,8 +97,7 @@ Begin!
                 upd_nctid_list.append(nct_id)
             else:
                 new_nctid_list.append(nct_id)
-                # continue
-            
+
             abstract_string = ''
             for k in range(1,3):
                 if row[f'top_{k}_similar_article_title'] == '':
@@ -121,14 +111,10 @@ Begin!
             edited_prompt = prompt.replace('[NCT ID]', nct_id)
             edited_prompt = edited_prompt.replace('[CLINICAL TRIAL TITLE]', official_title)
             edited_prompt = edited_prompt.replace('[ABSTRACT]', abstract_string)
-            
-            # print(edited_prompt)
-            # try:
-            # response = llm.complete(edited_prompt).text
+
             try:
                 completion = llm.chat.completions.create(
                                     model=model_name,
-                                    # response_format= {"type": "named_tuple"},
                                     messages=[
                                                 {
                                                     "role": "user",
@@ -137,25 +123,21 @@ Begin!
                                     temperature=temperature,
                                 )
                 response = completion.choices[0].message.content
-            except:
+            except Exception:
                 print('Error in:', nct_id)
                 continue
-            # print(response)
             try:
                 response_dict = json.loads(response.strip())
-            
+
                 #save the response as a json file
                 with open(os.path.join(save_path,f'{nct_id}_gpt_response.json'), 'w') as f:
                     json.dump(response_dict, f)
-                    f.close()
-            except:
+            except Exception:
                 print('Error in:', nct_id)
                 print('Saving as text file')
                 # save as a text file
                 with open(os.path.join(save_path,f'{nct_id}_gpt_response.txt'), 'w') as f:
                     f.write(response.strip())
-                    f.close()
-                # continue
             num += 1
 
             if dev and (num == 10 or num >=len(upd_nct)):
@@ -171,77 +153,54 @@ Begin!
         f.write(f'Updated nct_ids: {upd_nctid_list} \n')
         f.write('Following nct_ids GPT responses are new:\n')
         f.write(f'New nct_ids: {new_nctid_list} \n')
-        f.close()
-
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    # parser.add_argument('--top_2_pubmed_path', type=str, default= None, help='Path to the dataframe with top 2 extracted pubmed articles')
     parser.add_argument('--save_path', type=str, default= None, help='Path to save the LLM decisions')
     parser.add_argument('--dev', action='store_true', help='Run in development mode')
     parser.add_argument('--azure', action='store_true', help='Use Azure OpenAI')
-    
+
     args = parser.parse_args()
-    
-    
-    
-    
-    OPENAI_API_KEY= None # set your openai api key here
-    load_dotenv()
-    try:
-        if args.azure:
-            AZURE_OPENAI_API_KEY = os.getenv('AZURE_OPENAI_API_KEY')
-            OPENAI_API_BASE = os.getenv('OPENAI_API_BASE')
-            OPENAI_API_VERSION = os.getenv('OPENAI_API_VERSION')
-            OPENAI_API_TYPE = os.getenv('OPENAI_API_TYPE')
-            AZURE_OPENAI_DEPLOYMENT = os.getenv('AZURE_OPENAI_DEPLOYMENT')
-            
-        else:    
-            OPENAI_API_KEY = os.getenv('OPENAI_API_KEY')
-    except:
-        pass
-    
+
+    # Keys and endpoints come from the environment only:
+    # OpenAI: OPENAI_API_KEY
+    # Azure (--azure): AZURE_OPENAI_API_KEY, OPENAI_API_BASE, OPENAI_API_VERSION, AZURE_OPENAI_DEPLOYMENT
+    OPENAI_API_KEY = None
+    if args.azure:
+        AZURE_OPENAI_API_KEY = os.getenv('AZURE_OPENAI_API_KEY')
+        OPENAI_API_BASE = os.getenv('OPENAI_API_BASE')
+        OPENAI_API_VERSION = os.getenv('OPENAI_API_VERSION')
+        AZURE_OPENAI_DEPLOYMENT = os.getenv('AZURE_OPENAI_DEPLOYMENT')
+    else:
+        OPENAI_API_KEY = os.getenv('OPENAI_API_KEY')
+
     temperature=0.2
     if OPENAI_API_KEY is None and not args.azure:
         raise ValueError('Please set the OPENAI_API_KEY')
     if args.azure:
         if AZURE_OPENAI_API_KEY is None:
             raise ValueError('Please set the AZURE_OPENAI_API_KEY')
-    
-    
-    
+    if args.save_path is None:
+        raise ValueError('Please provide the path to save the LLM decisions')
+
     top_2_pubmed_path = os.path.join(args.save_path,'llm_predictions_on_pubmed','top_2_extracted_pubmed_articles.csv')
-    
-    
     save_path = os.path.join(args.save_path,'llm_predictions_on_pubmed','gpt_responses')
-    
+
     # get updated nct_ids
     if os.path.exists(f'{args.save_path}/llm_predictions_on_pubmed/updated_new_nct_id.npy'):
         upd_nct = list(np.load(f'{args.save_path}/llm_predictions_on_pubmed/updated_new_nct_id.npy'))
     else:
         upd_nct = None
-    
+
     if not os.path.exists(save_path):
         os.makedirs(save_path)
-    
-    if top_2_pubmed_path is None:
-        raise ValueError('Please provide the path to the dataframe with top 2 extracted pubmed articles')
-    if save_path is None:
-        raise ValueError('Please provide the path to save the LLM decisions')
-    
-    
+
     print('Initializing LLM')
+    from openai import OpenAI, AzureOpenAI
     if args.azure:
-        # llm = AzureOpenAI(model=AZURE_OPENAI_DEPLOYMENT,
-        #                   deployment_name = AZURE_OPENAI_DEPLOYMENT,
-        #                   api_key = AZURE_OPENAI_API_KEY,
-        #                   azure_endpoint = OPENAI_API_BASE,
-        #                   api_version = OPENAI_API_VERSION,
-        #                   temperature = temperature,  
-        #                   response_format = "json_object")
         llm = AzureOpenAI(
-                api_key=AZURE_OPENAI_API_KEY, 
+                api_key=AZURE_OPENAI_API_KEY,
                 azure_endpoint=OPENAI_API_BASE,
                 azure_deployment=AZURE_OPENAI_DEPLOYMENT,
                 api_version=OPENAI_API_VERSION,
@@ -249,12 +208,7 @@ if __name__ == '__main__':
         model_name = AZURE_OPENAI_DEPLOYMENT
     else:
         print('Using OpenAI')
-        # llm = OpenAI(model="gpt-3.5-turbo", temperature = temperature, api_key=OPENAI_API_KEY,
-        #             response_format = "json_object")
         llm = OpenAI(api_key=OPENAI_API_KEY)
         model_name = "gpt-3.5-turbo"
-    
-    
+
     main(top_2_pubmed_path,save_path,model_name,llm,upd_nct,args.dev,args.azure,temperature=temperature)
-    
-    

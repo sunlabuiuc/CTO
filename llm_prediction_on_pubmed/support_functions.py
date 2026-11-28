@@ -1,15 +1,10 @@
-import os
 import json
-import pandas as pd
 from tqdm import tqdm
 import datetime
 import re
-import openai
-import datetime
-from sentence_transformers import SentenceTransformer, util,models
 
 
-# study info 
+# study info
 def extract_study_basic_info(data_path, info_to_extract = ['official_title','start_date','completion_date']):
     '''
     Extract basic information from the study info file such as
@@ -22,7 +17,8 @@ def extract_study_basic_info(data_path, info_to_extract = ['official_title','sta
     
     '''
     
-    file_data = open(data_path, "r").read().strip().split('\n')
+    with open(data_path, "r") as f:
+        file_data = f.read().strip().split('\n')
     columns = file_data[0].split('|')
     trial_info = {}
     for study in tqdm(file_data[1:]):
@@ -38,34 +34,14 @@ def extract_study_basic_info(data_path, info_to_extract = ['official_title','sta
                 trial_info[nct_id][info] = study[columns.index(info)]
     return trial_info
 
-# def parse_date(date_string):
-#     # Check and handle month range format (e.g., 2010 May-Jun)
-#     # print(date_string)
-#     if '-' in date_string:
-#         year, months = date_string.split(' ', 1)
-#         start_month, _ = months.split('-', 1)
-#         # Reconstruct date string to represent the start of the range
-#         date_string = f"{year} {start_month}"
-#     # print(date_string)
-#     try:
-#         # Try parsing with the format including the day
-#         return datetime.datetime.strptime(date_string, '%Y %b %d')
-#     except ValueError:
-#         # If it fails, try parsing without the day
-#         try:
-#             return datetime.datetime.strptime(date_string, '%Y %b')
-#         except ValueError:
-#             try:
-#                 return datetime.datetime.strptime(date_string, '%Y')
-#             except ValueError as e:
-#                 # If both attempts fail, re-raise the error
-#                 raise ValueError("Date string does not match expected formats ('%Y %b %d' or '%Y %b')") from e
+
 def parse_date(date_string):
-
-    # Check and handle month range format (e.g., 2010 May-Jun)
-    if '-' in date_string:
-        date_string = date_string.split('-', 0)[0]
-
+    '''
+    Parse a PubMed "Date of Publication" string ('2010 May 3', '2010 May' or '2010').
+    Anything else, including month ranges such as '2010 May-Jun', falls through to
+    the last resort and becomes January 1 of the first 19xx/20xx year in the string
+    (ValueError if there is none).
+    '''
     try:
         # Try parsing with the format including the day
         return datetime.datetime.strptime(date_string, '%Y %b %d')
@@ -90,28 +66,28 @@ def parse_date(date_string):
 
 def filter_articles(nct_id, trial_basic_info, pubmed_files):
     '''
-    Filter articles based on completion date + year and type of article
+    Filter articles based on reference type and on publication date relative to trial completion
     Args:
     - nct_id: NCT ID of the trial
     - trial_basic_info: Nested dictionary with nct_id as key, extracted information as sub dictionary
     - pubmed_files: list of file names of jsons. Each json is a dictionary with the List of sub dictionary of information on pubmed files.
     Returns:
-    - filtered_articles: List of articles that are derived and results articles and are within the completion date of the trial
+    - filtered_articles: derived, result and search_result articles published within five years of trial
+      completion. Undated articles, and every article when the trial has no completion date or none falls
+      inside the window, are kept only if their abstract mentions the NCT ID.
     '''
     filtered_articles = []
     datetime_format = "%Y-%m-%d"
     for json_file in pubmed_files:
         if nct_id not in json_file:
             continue
-        # print(nct_id, json_file)
         with open(json_file, 'r') as f:
             data = json.load(f)
-            f.close()
         if data['nct_id'] == nct_id:
             reference_list = data['References']
-            
-            # if completion date is not available, append all references
-            if trial_basic_info[nct_id]['completion_date']is None or trial_basic_info[nct_id]['completion_date'] == '':
+
+            # if completion date is not available, keep the references that mention the trial
+            if trial_basic_info[nct_id]['completion_date'] is None or trial_basic_info[nct_id]['completion_date'] == '':
                 for reference in reference_list:
                     if reference['Reference type'].lower() in ['derived','result','search_result']:
                         if nct_id in reference['Abstract']:
@@ -120,7 +96,7 @@ def filter_articles(nct_id, trial_basic_info, pubmed_files):
             
             for reference in reference_list:
                 if reference['Reference type'].lower() in ['derived','result','search_result']:
-                    # if reference['Date of Publication'] is not available, append the reference
+                    # if the publication date is not available, keep the reference only if it mentions the trial
                     if reference['Date of Publication'] == '':
                         if nct_id in reference['Abstract']:
                             filtered_articles.append(reference)
@@ -129,13 +105,11 @@ def filter_articles(nct_id, trial_basic_info, pubmed_files):
                     trial_completion_date = datetime.datetime.strptime(trial_completion_date, datetime_format)
                     publication_date = reference['Date of Publication']
                     publication_date = parse_date(publication_date)
-                    # print(trial_completion_date, publication_date)
-                    # publication date should be less than a year after the trial completion date
+                    # publication date should be at most five years after the trial completion date
                     if publication_date <= trial_completion_date + datetime.timedelta(days=5*365):
                         filtered_articles.append(reference)
             if len(filtered_articles) == 0:
-                # print('No articles found for trial before 5 years after completion:', nct_id)
-                # print('appending all articles')
+                # nothing within five years of completion: fall back to the references that mention the trial
                 for reference in reference_list:
                     if reference['Reference type'].lower() in ['derived','result','search_result']:
                         if nct_id in reference['Abstract']:
@@ -155,6 +129,8 @@ def extract_similar_pubmed_articles(nct_id, trial_basic_info, filtered_articles_
     Returns:
     - top_2_similar_articles: List of top 2 similar articles based on trial title and abstract title
     '''
+    from sentence_transformers import util
+
     top_2_similar_articles = []
     trial_title = trial_basic_info[nct_id]['official_title']
     trial_title_embedding = model.encode(trial_title)
@@ -167,23 +143,3 @@ def extract_similar_pubmed_articles(nct_id, trial_basic_info, filtered_articles_
         
     top_2_similar_articles = sorted(top_2_similar_articles, key = lambda x: x['similarity'], reverse = True)[:2]
     return top_2_similar_articles
-
-# For azure
-def init_api(api_key, azure_endpoint, api_version):
-    '''
-    Initialize the AzureOpenAI API and set the environment variables
-    '''
-
-    os.environ["TOKENIZERS_PARALLELISM"]='false' 
-    os.environ["OPENAI_API_KEY"] =  api_key
-    os.environ["AZURE_OPENAI_API_KEY"] =  api_key
-    os.environ["OPENAI_API_BASE"] = azure_endpoint
-    os.environ["OPENAI_API_VERSION"] = api_version
-    os.environ["OPENAI_API_TYPE"] = "azure"
-
-
-    openai.api_type = "azure"
-    openai.api_base = azure_endpoint
-    openai.api_version = api_version
-    openai.api_key = api_key
-    openai.end_point = azure_endpoint

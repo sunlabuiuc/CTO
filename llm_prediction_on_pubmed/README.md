@@ -4,40 +4,66 @@
 
 ## Prerequisites
 
-- Download the trial dataset from CITI. If it has already been downloaded, provide the path to the data in the scripts.
-- Follow the instructions on this [page](https://support.nlm.nih.gov/knowledgebase/article/KA-05317/en-us) to create an NCBI account and obtain the API key.
+- Download the CTTI trial data (the pipe-delimited `studies.txt`, `interventions.txt` and `study_references.txt` files) and pass its folder as `--data_path`.
+- Follow the instructions on this [page](https://support.nlm.nih.gov/knowledgebase/article/KA-05317/en-us) to create an NCBI account and obtain an API key.
+- An OpenAI API key, or an Azure OpenAI deployment.
 
-## 1. Extract PubMed Abstracts
+## Keys
 
-- Run the following commands for the extraction algorithm to retrieve all linked PubMed abstracts. Provide the NCBI API key, the path to the CITI data, and the path to save the extracted abstracts.
+Keys come from command-line flags or environment variables, never from a file in the repository. Environment variables are preferred, since they keep keys out of shell history.
 
-```jsx
-cd llm_prediction_on_pubmed
-python extract_pubmed_abstracts.py --data_path <Path to CITI data> --NCBI_api_key <API key> --save_path <Path to save extracted abstracts>
+| Key | Flag | Environment variable |
+| --- | --- | --- |
+| NCBI API key | `--NCBI_api_key` | `NCBI_API_KEY` |
+| NCBI e-mail (search script only) | `--NCBI_email` | `NCBI_EMAIL` |
+| OpenAI | none | `OPENAI_API_KEY` |
+| Azure OpenAI (`--azure`) | none | `AZURE_OPENAI_API_KEY`, `OPENAI_API_BASE`, `OPENAI_API_VERSION`, `AZURE_OPENAI_DEPLOYMENT` |
+
+```bash
+export NCBI_API_KEY=...  NCBI_EMAIL=...  OPENAI_API_KEY=...
 ```
 
-## 2. Retrieve the Top 2 Abstracts
+## Steps
 
-- To make the process efficient, we initially retrieve the top 2 most relevant abstracts (as shown in the figure above) and save them in a data frame.
+Every script takes the same `--save_path`; all outputs go under it. `--dev` stops early for a quick test run.
 
-```jsx
-python retrieve_top2_abstracts.py --data_path <Path to CITI data> --save_path <Path to save data>
+### 1. Extract PubMed abstracts
+
+Download the PubMed abstracts linked to each drug or biological trial into `<save_path>/extracted_pubmed/<nct_id>_pubmed_abs.json`. Optionally, add the top PubMed search hits for trials that have no results paper yet.
+
+```bash
+python llm_prediction_on_pubmed/extract_pubmed_abstracts.py --data_path <CTTI data> --save_path <save_path>
+python llm_prediction_on_pubmed/extract_pubmed_abstracts_through_search.py --data_path <CTTI data> --save_path <save_path>
 ```
 
-The resultant data frame will be saved at /<pubmed_path>/top_2_extracted_pubmed_articles.csv
+### 2. Retrieve the top 2 abstracts
 
-## 3. Get LLM Predictions
+Keep the derived, result and search-result abstracts published up to five years after trial completion, and rank them by PubMedBERT similarity between the abstract title and the official trial title (the model is downloaded from Hugging Face). The two most similar abstracts per trial are saved to `<save_path>/llm_predictions_on_pubmed/top_2_extracted_pubmed_articles.csv`. The new or changed trials are listed in `updated_new_nct_id.npy` in the same folder.
 
-- To get the LLM prediction on PubMed abstracts, provide the OpenAI API key to the get_llm_predictions.py script and run the following. Also, provide the path to the above top_2_extracted_pubmed_articles.csv and the path to save LLM predictions. Along with the LLM predictions, extracted statistical features from the abstracts and the QA pairs are saved in the JSON files.
-
-```jsx
-python get_llm_predictions.py --top_2_pubmed_path <Path to top_2_extracted_pubmed_articles.csv> --save_path <Path to save LLM predictions>
+```bash
+python llm_prediction_on_pubmed/retrieve_top2_abstracts.py --data_path <CTTI data> --save_path <save_path>
 ```
 
-- Finally, to combine all the outcomes, run the following code. Also, provide the path to the above top_2_extracted_pubmed_articles.csv and the path to saved LLM predictions.
+### 3. Get LLM predictions
 
-```jsx
-python clean_and_extract_final_outcomes.py --gpt_decisions_path <Path to saved LLM predictions> --top_2_pubmed_path <Path to top_2_extracted_pubmed_articles.csv>
+Query `gpt-3.5-turbo`, or the Azure deployment with `--azure`, for every trial listed in `updated_new_nct_id.npy`. Each reply holds the outcome prediction, the statistical features extracted from the abstracts and the QA pairs. It is saved to `<save_path>/llm_predictions_on_pubmed/gpt_responses/<nct_id>_gpt_response.json`, or to `.txt` when the reply is not valid JSON.
+
+```bash
+python llm_prediction_on_pubmed/get_llm_predictions.py --save_path <save_path> [--azure]
 ```
 
-- Final outcome predictions from LLM saved in <top_2_pubmed_path>/pubmed_gpt_outcomes.csv
+### 4. Combine the outcomes
+
+Collect the predicted outcome of every trial into `<save_path>/llm_predictions_on_pubmed/pubmed_gpt_outcomes.csv`, with the labels `Success`, `Failure` and `Not sure`.
+
+```bash
+python llm_prediction_on_pubmed/clean_and_extract_final_outcomes.py --save_path <save_path>
+```
+
+## Tests
+
+```bash
+pytest llm_prediction_on_pubmed
+```
+
+The tests run offline. Network calls, Biopython, sentence-transformers and the OpenAI client are replaced by fakes.
