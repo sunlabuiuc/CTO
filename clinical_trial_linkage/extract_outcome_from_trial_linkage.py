@@ -11,7 +11,54 @@ import glob
 import argparse
 import time
 
-def get_trial_linkage_weak_outcome_labels(save_path,trial_linkage_path):
+# How long a trial is given to register a linked next-phase trial before the absence of a link is
+# read as failure ("Recent trial" inside the window, "Failure" / "Not sure" after it).
+#
+# 'legacy' (the default) is the released rule, unchanged: six calendar months before the as-of date,
+# pd.DateOffset(months=6). A no-flag run reproduces the released labels.
+#
+# 'per_phase' is opt-in. On the 2014-2016 cohorts, where nearly a decade of follow-up makes the
+# observed latency close to the true one, the median time from completion to registration of the
+# linked next-phase trial is 469 days in Phase 1, 648 in Phase 2 and 720 in Phase 3, so six months
+# records many trials that will still link as unlinked. A wider window only helps if "Recent trial"
+# abstains, though: under lfs.py --lf_polarity legacy it votes failure, so widening the window would
+# turn "Not sure" abstentions into failure votes. lfs.py therefore refuses a per_phase linkage file
+# unless --lf_polarity abstain is set.
+CENSORING_WINDOWS = ('legacy', 'per_phase')
+LEGACY_CENSORING_WINDOW = '6 months'
+PER_PHASE_CENSORING_WINDOW_DAYS = {
+    'early_phase1': 469, 'phase1': 469, 'phase1/phase2': 469,
+    'phase2': 648, 'phase2/phase3': 648,
+    'phase3': 720, 'phase4': 720,
+}
+
+
+def censoring_cutoff(trial_phase, as_of_date, window='legacy'):
+    """(cutoff, label) for one trial. A trial completed after the cutoff is too recent to judge.
+    Under 'per_phase' the window is that of the trial's OWN phase (the phase being labeled), not of
+    the next phase it would link to."""
+    if window == 'legacy':
+        return as_of_date - pd.DateOffset(months=6), LEGACY_CENSORING_WINDOW
+    if window == 'per_phase':
+        if trial_phase not in PER_PHASE_CENSORING_WINDOW_DAYS:
+            raise ValueError(f'no per-phase censoring window for phase {trial_phase!r}')
+        days = PER_PHASE_CENSORING_WINDOW_DAYS[trial_phase]
+        return as_of_date - pd.Timedelta(days=days), f'{days} days'
+    raise ValueError(f'censoring window must be one of {CENSORING_WINDOWS}, got {window!r}')
+
+
+def link_outcome(linked, positive_edge, completion_date, trial_phase, as_of_date, window='legacy'):
+    """Linkage label for one trial, and the window that produced it."""
+    cutoff, window_label = censoring_cutoff(trial_phase, as_of_date, window)
+    if linked and positive_edge:
+        return 'Success', window_label
+    if completion_date > cutoff:
+        return 'Recent trial', window_label
+    return ('Not sure' if linked else 'Failure'), window_label
+
+
+def get_trial_linkage_weak_outcome_labels(save_path, trial_linkage_path, as_of_date=None,
+                                          censoring_window='legacy'):
     if not os.path.exists(save_path):
         os.makedirs(save_path)
     
@@ -148,35 +195,28 @@ def get_trial_linkage_weak_outcome_labels(save_path,trial_linkage_path):
         
         print(f'Extracting outcome labels for {phase_names}')
         trial_linkage_outcome_labels = {}
-        # get current date
-        current_date = datetime.now().strftime("%Y-%m-%d")
-        current_date = datetime.strptime(current_date, '%Y-%m-%d')
-        
+        # The as-of date is a parameter, not the wall clock. Reading datetime.now() here made the
+        # released labels a function of the day the pipeline happened to be run, with nothing in the
+        # output recording which day that was, so two runs of the same code over the same registry
+        # snapshot produced different labels and neither could be reproduced later.
+        current_date = as_of_date if as_of_date is not None else datetime.now()
+        current_date = datetime.strptime(current_date.strftime("%Y-%m-%d"), '%Y-%m-%d')
+        windows_used = set()
+
         for i in tqdm(range(adj_matrix.shape[1])):
             trial = index_to_trial_map[f'{phase} connected'][i]
             trial_linkage_outcome_labels[trial] = {}
-            if np.sum(adj_matrix[:,i]) == 0:
-                #get completion date
-                trial_completion_date = trial_info[trial]['completion_date']
-                # convert to datetime
-                trial_completion_date = datetime.strptime(trial_completion_date, '%Y-%m-%d')
-                
-                if trial_completion_date > current_date - pd.DateOffset(months=6):
-                    trial_linkage_outcome_labels[trial]['outcome'] = 'Recent trial'
-                else:
-                    trial_linkage_outcome_labels[trial]['outcome'] = 'Failure'
-            elif any(edge_values[:,i] > 0):
-                trial_linkage_outcome_labels[trial]['outcome'] = 'Success'
-            else:
-                #get completion date
-                trial_completion_date = trial_info[trial]['completion_date']
-                # convert to datetime
-                trial_completion_date = datetime.strptime(trial_completion_date, '%Y-%m-%d')
-                
-                if trial_completion_date > current_date - pd.DateOffset(months=6):
-                    trial_linkage_outcome_labels[trial]['outcome'] = 'Recent trial'
-                else:
-                    trial_linkage_outcome_labels[trial]['outcome'] = 'Not sure'
+            # Under 'per_phase' the window comes from the labeled trial's own phase. `phase` here is
+            # the target phase it would link to, which is why it must not be used for the lookup.
+            outcome, window_label = link_outcome(
+                linked=np.sum(adj_matrix[:,i]) > 0,
+                positive_edge=any(edge_values[:,i] > 0),
+                completion_date=datetime.strptime(trial_info[trial]['completion_date'], '%Y-%m-%d'),
+                trial_phase=trial_info[trial]['phase'],
+                as_of_date=current_date,
+                window=censoring_window)
+            trial_linkage_outcome_labels[trial]['outcome'] = outcome
+            windows_used.add((trial_info[trial]['phase'], window_label))
                 
             # get additional info (use connected phase)
             for ph in phase_connect[phase]:
@@ -190,6 +230,10 @@ def get_trial_linkage_weak_outcome_labels(save_path,trial_linkage_path):
                     temp_dict = {'trial':index_to_trial_map[phase][index],'cross_encoder_score':edge_values[index,i]}
                     trial_linkage_outcome_labels[trial]['connected next phase'].append(temp_dict)
             
+            # Provenance, so a downstream user can tell which as-of date and window produced
+            # this label without having to know when the pipeline was run.
+            trial_linkage_outcome_labels[trial]['as_of_date'] = current_date.strftime('%Y-%m-%d')
+            trial_linkage_outcome_labels[trial]['censoring_window'] = window_label
             trial_linkage_outcome_labels[trial]['weakly connected next phase'] = []
             if any(adj_matrix[:,i] == 1) and not any(edge_values[:,i] > 0):
                 connected_target_index = np.where(adj_matrix[:,i] == 1)
@@ -197,6 +241,7 @@ def get_trial_linkage_weak_outcome_labels(save_path,trial_linkage_path):
                     temp_dict = {'trial':index_to_trial_map[phase][index],'cross_encoder_score':edge_values[index,i]}
                     trial_linkage_outcome_labels[trial]['weakly connected next phase'].append(temp_dict)
                     
+        print(f'  as-of date {current_date:%Y-%m-%d}, censoring windows used (phase, window): {sorted(windows_used)}')
         # convert the outcome labels to a dataframe
         outcome_df = pd.DataFrame.from_dict(trial_linkage_outcome_labels,orient='index').reset_index()
         print(f'Saving outcome labels for {phase_names} of size {outcome_df.shape}')
@@ -225,6 +270,11 @@ def get_trial_linkage_weak_outcome_labels(save_path,trial_linkage_path):
         trial_2_dict = phase1_df2[phase1_df2['nctid'] == trial]
 
         merge_dict[trial]['phase'] = trial_1_dict['phase'].iloc[0]
+        # Carry the provenance columns through the merge; both rows come from the same trial and
+        # the same run, so they must agree.
+        for col in ('as_of_date', 'censoring_window'):
+            assert trial_1_dict[col].iloc[0] == trial_2_dict[col].iloc[0], (trial, col)
+            merge_dict[trial][col] = trial_1_dict[col].iloc[0]
         
         if trial_1_dict['outcome'].iloc[0] == trial_2_dict['outcome'].iloc[0]:
             merge_dict[trial]['outcome'] = trial_1_dict['outcome'].iloc[0]
@@ -250,6 +300,12 @@ def get_trial_linkage_weak_outcome_labels(save_path,trial_linkage_path):
                 merge_dict[trial]['outcome'] = trial_2_dict['outcome'].iloc[0]
                 merge_dict[trial]['connected next phase'] = eval(trial_2_dict['connected next phase'].iloc[0])
                 merge_dict[trial]['weakly connected next phase'] = eval(trial_2_dict['weakly connected next phase'].iloc[0])
+
+            else:
+                # With one window per trial, "Recent trial" cannot disagree between the two rows,
+                # so every disagreement is one of the pairs above. Anything else is a bug.
+                raise ValueError(f'unhandled outcome pair for {trial}: '
+                                 f'{trial_1_dict["outcome"].iloc[0]!r} / {trial_2_dict["outcome"].iloc[0]!r}')
                 
     merge_df = pd.DataFrame.from_dict(merge_dict, orient='index').reset_index()
     print(f'Saving merged Phase 1 and Early Phase 1 labels of size {merge_df.shape}')
@@ -286,8 +342,19 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--save_path', type=str, default='', help='path to save the data')
     # parser.add_argument('--trial_linkage_path', type=str, default=None, help='Path to the trial linkage folder containing the json files of the trial linkage')
+    parser.add_argument('--as_of_date', type=str, default=None,
+                        help='YYYY-MM-DD the labels are cut as of. Defaults to today, but pass it '
+                             'explicitly for a reproducible release: it is recorded in the output.')
+    parser.add_argument('--censoring_window', type=str, default='legacy', choices=list(CENSORING_WINDOWS),
+                        help="How long a trial is given to register a linked next-phase trial before "
+                             "the absence of one is read as failure. 'legacy' (default) is the "
+                             "released six calendar months. 'per_phase' uses the measured medians in "
+                             "PER_PHASE_CENSORING_WINDOW_DAYS and must be paired with lfs.py "
+                             "--lf_polarity abstain.")
     args = parser.parse_args()
-    
+
+    as_of_date = datetime.strptime(args.as_of_date, '%Y-%m-%d') if args.as_of_date else None
+
     ### Parameters
     trial_linkage_path = os.path.join(args.save_path, 'clinical_trial_linkage/trial_linkages')
     # args.trial_linkage_path # Path to the trial linkage folder containing the json files of the trial linkage
@@ -295,7 +362,8 @@ if __name__ == '__main__':
         raise ValueError('Please provide the path to the trial linkage folder at trial_linkage_path')
     save_path = os.path.join(trial_linkage_path,'outcome_labels') # Path to save the extracted outcome labels, a outcome_labels path in the trial linkage folder
     print(f'Extracting outcome labels for trial linkage from {trial_linkage_path} to {save_path}')
-    get_trial_linkage_weak_outcome_labels(save_path,trial_linkage_path)
+    get_trial_linkage_weak_outcome_labels(save_path, trial_linkage_path, as_of_date=as_of_date,
+                                          censoring_window=args.censoring_window)
     
 
 # 3
