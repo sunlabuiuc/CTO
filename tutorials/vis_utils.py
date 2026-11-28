@@ -1,18 +1,44 @@
+"""Plotting helpers for the tutorial notebooks (trial counts by phase, completion year and condition)."""
+import zipfile
+
 import matplotlib.ticker as ticker
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+
+# CTTI phase values, in plot order, and their axis labels.
+PHASES = ['EARLY_PHASE1', 'PHASE1', 'PHASE1/PHASE2', 'PHASE2', 'PHASE2/PHASE3', 'PHASE3', 'PHASE4']
+PHASE_LABELS = ['Early Phase 1', 'Phase 1', 'Phase 1/Phase 2', 'Phase 2', 'Phase 2/Phase 3', 'Phase 3', 'Phase 4']
+# MeSH terms too long for the condition plot's x axis.
+SHORT_CONDITION_NAMES = {'female urogenital diseases and pregnancy complications': 'fem. uro. dis. and preg. compl.'}
+CLOSED_STATUSES = ['terminated', 'withdrawn', 'suspended', 'withheld', 'no longer available',
+                   'temporarily not available', 'approved for marketing', 'completed']
+
+
+def read_ctti_table(zip_ref, filename):
+  """Read one pipe-delimited CTTI table (e.g. 'studies.txt') from an open CTTI zip, whatever folder it sits in."""
+  names = zip_ref.namelist()
+  return pd.read_csv(zip_ref.open([name for name in names if name.split("/")[-1] == filename][0]), sep='|')
+
+
+def style_spines(ax):
+  """Thick black left and bottom spines; no top or right spine."""
+  ax.spines['bottom'].set_color('black')
+  ax.spines['bottom'].set_linewidth(3)
+  ax.spines['left'].set_color('black')
+  ax.spines['left'].set_linewidth(3)
+  ax.spines['top'].set_visible(False)
+  ax.spines['right'].set_visible(False)
+
+
 def plot_phase_distribution(studies_with_features,title):
-  phase_group_list = ['EARLY_PHASE1','PHASE1','PHASE1/PHASE2','PHASE2','PHASE2/PHASE3','PHASE3','PHASE4']
-
-  # get the count of trial in each phase
-  phase_total_count = [studies_with_features[studies_with_features['phase'] == phase].shape[0] for phase in phase_group_list]
-
-  phase_group_list = ['Early Phase 1','Phase 1','Phase 1/Phase 2','Phase 2','Phase 2/Phase 3','Phase 3','Phase 4']
+  """Horizontal bar chart of trial counts per CTTI phase."""
+  # get the number of trials in each phase
+  phase_total_count = [studies_with_features[studies_with_features['phase'] == phase].shape[0] for phase in PHASES]
 
   # Create the horizontal bar plot
   fig, ax = plt.subplots(figsize=(8, 6))
-  bars = ax.barh(phase_group_list, phase_total_count, color=plt.cm.Reds(np.linspace(0.6, 0.5,  len(phase_group_list))), edgecolor='black',linewidth=2  ) 
+  bars = ax.barh(PHASE_LABELS, phase_total_count, color=plt.cm.Reds(np.linspace(0.6, 0.5,  len(PHASE_LABELS))), edgecolor='black',linewidth=2  )
 
   for bar in bars:
       width = bar.get_width()
@@ -31,31 +57,25 @@ def plot_phase_distribution(studies_with_features,title):
   ax.tick_params(axis='both', which='major', width=2, length=10)
   ax.tick_params(axis='x', which='minor', width=1, length=5)
 
-
   ax.set_title(title, fontsize=18, weight='bold', pad=18)
-  ax.spines['bottom'].set_color('black')
-  ax.spines['bottom'].set_linewidth(3)
-  ax.spines['left'].set_color('black')
-  ax.spines['left'].set_linewidth(3)
-  ax.spines['top'].set_visible(False)
-  ax.spines['right'].set_visible(False)
+  style_spines(ax)
   ax.tick_params(axis='x', labelsize=18)
   ax.tick_params(axis='y', labelsize=18)
   plt.tight_layout()
 
 
 def plot_completed_year_distribution(trial_data_df, title,thresh_timestamp='2025-01-01'):
-  completion_time_df = trial_data_df[['nct_id','completion_date']]
+  """Line chart of trials completed per year, from 1995 up to (not including) thresh_timestamp."""
+  completion_time_df = trial_data_df[['nct_id','completion_date']].copy()
   completion_time_df['completion_date'] = pd.to_datetime(completion_time_df['completion_date'], errors='coerce')
   completion_time_df = completion_time_df.dropna()
 
-  # drop trials completed date after 2024 
+  # keep trials completed between 1995 and thresh_timestamp
   completion_time_df = completion_time_df[completion_time_df['completion_date'] < pd.Timestamp(thresh_timestamp)]
   completion_time_df = completion_time_df[completion_time_df['completion_date'] >= pd.Timestamp('1995-01-01')]
 
   # convert the completion date to year
   completion_time_df['completion_year'] = completion_time_df['completion_date'].dt.year
-  completion_time_df
 
   # Yearly counts
   yearly_counts = completion_time_df['completion_year'].value_counts().sort_index()
@@ -74,41 +94,27 @@ def plot_completed_year_distribution(trial_data_df, title,thresh_timestamp='2025
   plt.tick_params(axis='y', which='minor', width=1, length=5)
   plt.xlim(1994, 2025)
 
-
   plt.grid(axis='y', linestyle='--', alpha=0.7)
-  ax = plt.gca()
-  ax.spines['bottom'].set_color('black')
-  ax.spines['bottom'].set_linewidth(3)
-  ax.spines['left'].set_color('black')
-  ax.spines['left'].set_linewidth(3)
-  ax.spines['top'].set_visible(False)
-  ax.spines['right'].set_visible(False)
+  style_spines(plt.gca())
   plt.tight_layout()
 
+
 def plot_top_K_condition_distribution(CTTI_PATH,trial_data_df, title,K=20):
-  import zipfile
+  """Bar chart of the K most frequent MeSH ancestor conditions among the trials in trial_data_df.
+
+  title is accepted for symmetry with the other plots but not drawn.
+  """
   with zipfile.ZipFile(CTTI_PATH, 'r') as zip_ref:
-    names = zip_ref.namelist()
-    condition_df = pd.read_csv(zip_ref.open([name for name in names if name.split("/")[-1]=='browse_conditions.txt'][0]), sep='|')
+    condition_df = read_ctti_table(zip_ref, 'browse_conditions.txt')
   condition_df = condition_df[['nct_id','mesh_type','downcase_mesh_term']]
   # filter only common nct_ids in condition_df and trial_data_df
   condition_df = condition_df[condition_df['nct_id'].isin(trial_data_df['nct_id'])]
 
   condition_df = condition_df[condition_df['mesh_type'] == 'mesh-ancestor']
 
-  condition_dict = condition_df['downcase_mesh_term'].value_counts()
-  condition_dict = condition_dict.to_dict()
-  # get top 100 conditions
-  condition_dict_2 = dict(sorted(condition_dict.items(), key=lambda item: item[1], reverse=True)[:K])
-
-  # condition_dict = {k: v for k, v in condition_dict.items ()}
-  condition_dict = {}
-  for k, v in condition_dict_2.items():
-    if k!= 'female urogenital diseases and pregnancy complications':
-      condition_dict[k] =v
-    else:
-      condition_dict['fem. uro. dis. and preg. compl.'] = v
-
+  # get the K most frequent conditions
+  top_k = condition_df['downcase_mesh_term'].value_counts().head(K)
+  condition_dict = {SHORT_CONDITION_NAMES.get(k, k): v for k, v in top_k.items()}
 
   # Extract categories and values
   categories = list(condition_dict.keys())
@@ -124,36 +130,25 @@ def plot_top_K_condition_distribution(CTTI_PATH,trial_data_df, title,K=20):
   plt.yticks(fontsize=18)
   plt.gca().margins(x=0.01) 
   plt.grid(axis='y', linestyle='--', alpha=0.7)
-  plt.gca().spines['bottom'].set_color('black')
-  plt.gca().spines['bottom'].set_linewidth(3)
-  plt.gca().spines['left'].set_color('black')
-  plt.gca().spines['left'].set_linewidth(3)
-  plt.gca().spines['top'].set_visible(False)
-  plt.gca().spines['right'].set_visible(False)
+  style_spines(plt.gca())
   plt.tick_params(axis='both', which='major', width=2, length=10)
   plt.gca().yaxis.set_minor_locator(ticker.AutoMinorLocator())
   plt.tick_params(axis='y', which='minor', width=1, length=5)
   plt.tight_layout()
 
+
 def drug_biologics_nct_ids_in_CTO(CTTI_PATH):
-    import zipfile
+    """nct_ids of drug or biological interventions in closed trials that have a phase (one entry per intervention row)."""
     with zipfile.ZipFile(CTTI_PATH, 'r') as zip_ref:
-      names = zip_ref.namelist()
-      df = pd.read_csv(zip_ref.open([name for name in names if name.split("/")[-1]=='interventions.txt'][0]), sep='|')
-      studies_df = pd.read_csv(zip_ref.open([name for name in names if name.split("/")[-1]=='studies.txt'][0]), sep='|')
-    
+      df = read_ctti_table(zip_ref, 'interventions.txt')
+      studies_df = read_ctti_table(zip_ref, 'studies.txt')
 
     df = df[['nct_id','intervention_type']]
-    type_list = ['drug','biological']
-    df = df[df['intervention_type'].str.lower().isin(type_list)]
-    
-    # studies .txt
-    
-    studies_df = studies_df[studies_df['overall_status'].str.lower().isin(['terminated', 'withdrawn', 'suspended', 'withheld', 'no longer available', 'temporarily not available', 'approved for marketing', 'completed'])]
-    studies_df.dropna(subset=['phase'], inplace=True)
-    
+    df = df[df['intervention_type'].str.lower().isin(['drug','biological'])]
+
+    studies_df = studies_df[studies_df['overall_status'].str.lower().isin(CLOSED_STATUSES)]
+    studies_df = studies_df.dropna(subset=['phase'])
+
     # get intersection of nct_ids
     df = df[df['nct_id'].isin(studies_df['nct_id'])]
-    
-    
     return df['nct_id'].tolist()

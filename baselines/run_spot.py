@@ -1,25 +1,27 @@
-# get current file path
+"""Train PyTrial's SPOT on the HINT train/valid splits and evaluate it on the TOP test split.
+
+Prints F1, PR-AUC and ROC-AUC overall and per phase, plus bootstrapped torchmetrics scores per phase.
+PyTrial is not installed from pip here: clone it into baselines/PyTrial before running.
+"""
+import argparse
 import os
-import sys
-# get current file path
-sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)),'./PyTrial'))
-from pytrial.tasks.trial_outcome import SPOT
-from pytrial.tasks.trial_outcome.data import TrialOutcomeDataset
-from sklearn.metrics import f1_score, average_precision_score, roc_auc_score
-import json
-import os
-import pickle
 import random
-import shutil
-from collections import defaultdict
-import pandas as pd
+import sys
+
 import numpy as np
-import torch
-from torchmetrics import AUROC, AveragePrecision, F1Score, MetricCollection, StatScores
-from tqdm import trange
-from lightning import seed_everything
+import pandas as pd
+from sklearn.metrics import f1_score, average_precision_score, roc_auc_score
+
+PYTRIAL_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'PyTrial')
+PHASES = ['phase 1', 'phase 2', 'phase 3']
+LEARNING_RATE = 1e-3
+WEIGHT_DECAY = 0
+
 
 def bootstrap_testing(preds, target, metrics, bootstrap_num=20):
+    """Score bootstrap_num resamples of (preds, target) with a torchmetrics collection; return mean and std per metric."""
+    import torch
+
     results = []
     for _ in range(bootstrap_num):
         cur_result = {}
@@ -46,46 +48,59 @@ def bootstrap_testing(preds, target, metrics, bootstrap_num=20):
             result[key] = result[key].item()
     return result
 
+
 def get_random_seed():
     return random.randint(np.iinfo(np.uint32).min, np.iinfo(np.uint32).max)
 
-#read your data
-df1 = pd.read_csv('/home/trishad2/clinical-trial-outcome-prediction/data/HINT_train.csv')
-df2 = pd.read_csv('/home/trishad2/clinical-trial-outcome-prediction/data/HINT_valid.csv')
-df3 = pd.read_csv('/home/trishad2/clinical-trial-outcome-prediction/data/TOP_test.csv')
 
-current_directory ='/home/trishad2/benchmark/'
-dates = pd.read_csv(current_directory + 'submitted_dates.csv')
+def load_trials(csv_path, dates, titles):
+    """Read one split, keep the trials that have a submission date and a title, and fill missing criteria with ''."""
+    df = pd.read_csv(csv_path)
+    df = pd.merge(df, dates, on='nctid', how='inner')
+    df = pd.merge(df, titles, on='nctid', how='inner')
+    df['criteria'] = df['criteria'].fillna('')
+    return df
 
 
-dates.rename(columns={'nct_id':'nctid'}, inplace=True)
+def print_metrics(df):
+    """Print F1 (at 0.5), average precision and ROC-AUC of df['prediction'] against df['label']."""
+    print('F1: ', f1_score(df['label'], (df['prediction'] >= 0.5).astype(int)))
+    print('AP: ', average_precision_score(df['label'], df['prediction']))
+    print('ROC-AUC: ', roc_auc_score(df['label'], df['prediction']))
 
-df1 = pd.merge(df1, dates, on='nctid', how='inner')
-df2 = pd.merge(df2, dates, on='nctid', how='inner')
-df3 = pd.merge(df3, dates, on='nctid', how='inner')
 
-titles = pd.read_csv(current_directory + 'titles.csv')
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--train_csv', required=True, help='HINT training split (HINT_train.csv from TOP)')
+    parser.add_argument('--valid_csv', required=True, help='HINT validation split (HINT_valid.csv from TOP)')
+    parser.add_argument('--test_csv', required=True, help='TOP test split (TOP_test.csv)')
+    parser.add_argument('--dates_csv', required=True, help='CSV with nct_id and submission date columns')
+    parser.add_argument('--titles_csv', required=True, help='CSV with nct_id and title columns')
+    parser.add_argument('--output_dir', required=True, help='folder SPOT writes its checkpoints to')
+    args = parser.parse_args()
 
-titles.rename(columns={'nct_id':'nctid'}, inplace=True)
-df1 = pd.merge(df1, titles, on='nctid', how='inner')
-df2 = pd.merge(df2, titles, on='nctid', how='inner')
-df3 = pd.merge(df3, titles, on='nctid', how='inner')
+    import torch
+    from lightning import seed_everything
+    from torchmetrics import AUROC, AveragePrecision, F1Score, MetricCollection, StatScores
+    sys.path.append(PYTRIAL_DIR)
+    from pytrial.tasks.trial_outcome import SPOT
+    from pytrial.tasks.trial_outcome.data import TrialOutcomeDataset
 
-#replace NaNs with empty strings in 'criteria' column
-df1['criteria'] = df1['criteria'].fillna('')
-df2['criteria'] = df2['criteria'].fillna('')
-df3['criteria'] = df3['criteria'].fillna('')
+    dates = pd.read_csv(args.dates_csv).rename(columns={'nct_id': 'nctid'})
+    titles = pd.read_csv(args.titles_csv).rename(columns={'nct_id': 'nctid'})
+    df1 = load_trials(args.train_csv, dates, titles)
+    df2 = load_trials(args.valid_csv, dates, titles)
+    df3 = load_trials(args.test_csv, dates, titles)
+    print(df1.shape, df2.shape, df3.shape)
 
-print(df1.shape, df2.shape, df3.shape)
+    train_df = TrialOutcomeDataset(df1)
+    valid_df = TrialOutcomeDataset(df2)
+    test_df = TrialOutcomeDataset(df3)
 
-train_df = TrialOutcomeDataset(df1)
-valid_df = TrialOutcomeDataset(df2)
-test_df = TrialOutcomeDataset(df3)
+    target_trials = df3["nctid"].tolist()
+    print('length of target_trials: ',len(target_trials))
 
-target_trials = df3["nctid"].tolist()
-print('length of target_trials: ',len(target_trials))
-
-metrics = MetricCollection(
+    metrics = MetricCollection(
         {
             "F1": F1Score("binary"),
             "ROC-AUC": AUROC("binary"),
@@ -94,60 +109,34 @@ metrics = MetricCollection(
         }
     )
 
-#fit_modal(datasets=datasets, metrics=metrics, model_name="spot", bootstrap_test=False)
-seed = get_random_seed()
-seed_everything(seed)
-output_path="/home/trishad2/lifted/results/details/"
-model_args = {"seed": seed, "output_dir": output_path, "learning_rate": 1e-3, "weight_decay": 0}
+    seed = get_random_seed()
+    seed_everything(seed)
+    model = SPOT(seed=seed, output_dir=args.output_dir, learning_rate=LEARNING_RATE, weight_decay=WEIGHT_DECAY)
+    model.fit(train_df, valid_df)
+
+    print('Predicting on test set')
+    preds = model.predict(test_df, target_trials=target_trials)
+    nctids = preds["nctid"]
+    target = torch.tensor(preds["label"])
+    predictions = torch.tensor(preds["pred"])
+
+    print(predictions, len(predictions))
+    print(target)
+
+    df4 = pd.DataFrame({'nctid': nctids, 'label': target, 'prediction': predictions.flatten()})
+    print(df4.head())
+    print(df4.shape)
+    df4 = pd.merge(df4, df3[['nctid', 'phase']], on='nctid', how='inner')
+
+    print_metrics(df4)
+    for phase in PHASES:
+        test_df_subset = df4[df4['phase'].str.lower().str.contains(phase)]
+        print(phase)
+        print_metrics(test_df_subset)
+        predictions = torch.tensor(test_df_subset['prediction'].values)
+        labels = torch.tensor(test_df_subset['label'].values)
+        print(bootstrap_testing(predictions, labels, metrics))
 
 
-model = SPOT(**model_args)
-model.fit(train_df, valid_df)
-
-
-print('Predicting on test set')
-preds = model.predict(test_df, target_trials=target_trials)
-nctids =preds["nctid"]
-target = torch.tensor(preds["label"])
-predictions = torch.tensor(preds["pred"])
-
-print(predictions, len(predictions))
-print(target)
-
-#create a dataframe with nctids, targets and predictions
-df4 = pd.DataFrame({'nctid': nctids, 'label': target, 'prediction': predictions.flatten()})
-print(df4.head())
-print(df4.shape)
-#add column phase from df3 to df4
-df4 = pd.merge(df4, df3[['nctid', 'phase']], on='nctid', how='inner')
-
-#save the predictions as csv
-#df4.to_csv('/home/trishad2/lifted/tools/models/spot_results/HINT_test_preds_by_SPOT.csv', index=False)
-
-#calculate metrics on the df4
-print('F1: ' ,f1_score(df4['label'], (df4['prediction']>=0.5).astype(int)))
-print('AP: ', average_precision_score(df4['label'], df4['prediction']))
-print('ROC-AUC: ', roc_auc_score(df4['label'], df4['prediction']))
-
-for phase in ['phase 1', 'phase 2', 'phase 3']:
-    test_df_subset = df4[df4['phase'].str.lower().str.contains(phase)]
-
-    print(phase)
-
-    #F1
-    print('F1: ' ,f1_score(test_df_subset['label'], (test_df_subset['prediction']>=0.5).astype(int)))
-
-    #AP
-    print('AP: ', average_precision_score(test_df_subset['label'], test_df_subset['prediction']))
-
-    #ROC-AUC
-    print('ROC-AUC: ', roc_auc_score(test_df_subset['label'], test_df_subset['prediction']))
-
-    #bootstrap testing
-    predictions = torch.tensor(test_df_subset['prediction'])
-    labels = torch.tensor(test_df_subset['label'])
-    results = bootstrap_testing(predictions, labels, metrics)
-    print(results)
-
-
-
+if __name__ == '__main__':
+    main()
