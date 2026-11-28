@@ -1,18 +1,36 @@
-import pandas as pd
-import os
+"""CTO labeling functions, and the script that combines them into trial outcome labels.
+
+Each ``lf_*`` function reads one AACT table (pipe-separated, under --CTTI_PATH) or one side-input CSV
+and returns a frame whose first two columns are ``nct_id`` and ``lf``: 1 success, 0 failure, -1
+abstain. Run as a script, it optionally tunes per-phase quantile thresholds against TOP labels
+(--get_thresholds), builds one vote matrix per phase (get_lfs), fits a label model (--label_mode),
+scores it against the CTO gold labels and writes the labels to --SAVE_PATH. See README.md.
+"""
+import argparse
+import ast
 import glob
 import json
-import numpy as np
+import os
 from datetime import datetime, timezone
-from tqdm import tqdm
-from sklearn.metrics import f1_score, average_precision_score, roc_auc_score, cohen_kappa_score, accuracy_score
-from sklearn.linear_model import LogisticRegression
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.svm import LinearSVC
+
+import numpy as np
+import pandas as pd
 from sklearn.calibration import CalibratedClassifierCV
-import argparse
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import f1_score, average_precision_score, roc_auc_score, cohen_kappa_score, accuracy_score
 from snorkel.labeling.model import LabelModel, MajorityLabelVoter
-from collections import Counter
+from tqdm import tqdm
+
+#: Candidate quantiles that --get_thresholds scores for every threshold labeling function.
+QUANTILE_GRID = np.linspace(.05, .95, 19)
+
+#: Snorkel LabelModel settings for --label_mode DP / DP_nohint (the same for all three phases).
+DP_LR = .01
+DP_EPOCHS = 300
+
+LABEL_MODES = ['DP', 'DP_nohint', 'MV', 'RF', 'SVM', 'LR']
+
 
 def reorder_columns(df, cols_in_front):
     """Reorder columns in a pandas dataframe so that the columns in cols_in_front are in front.
@@ -50,6 +68,7 @@ def lf_results_reported(path, polarity='legacy'):
     return df
 
 def lf_num_sponsors(path, quantile=.5):
+    """Success when a trial lists more sponsors than the `quantile` of sponsors per trial."""
     df = pd.read_csv(path + 'sponsors.txt', sep='|',low_memory=False)
     df.dropna(subset=['name'], inplace=True)
     df = df.groupby('nct_id')['name'].count().reset_index()
@@ -81,44 +100,46 @@ def lf_num_sponsors(path, quantile=.5):
 #      anywhere in the outputs, which is why the same code over the same registry snapshot can
 #      produce different labels at different times.
 def lf_num_patients(path, quantile=.5):
+    """Success when a trial's summed outcome counts exceed the `quantile` across trials."""
     df = pd.read_csv(path + 'outcome_counts.txt', sep='|', low_memory=False)
     df.dropna(subset=['count'], inplace=True)
-    df = df.groupby('nct_id').sum().reset_index() # pd df (NCTID, values, num_patients)
+    df = df.groupby('nct_id').sum().reset_index() # one row per trial; 'count' is the summed patient count
     df['lf'] = df['count'] > df['count'].quantile(quantile)
     df['lf'] = df['lf'].fillna(-1).astype('int')
     df = reorder_columns(df, ['nct_id', 'lf'])
     return df
 
 def lf_patient_drop(path, quantile=.5):
-    # patient dropout
+    """Success when a trial's summed dropouts/withdrawals fall below the `quantile` across trials."""
     df = pd.read_csv(os.path.join(path, 'drop_withdrawals.txt'), sep='|',low_memory=False)
     df.dropna(subset=['count'], inplace=True)
-    df = df.groupby('nct_id').sum().reset_index() # pd df (NCTID, values, patient_drop)
+    df = df.groupby('nct_id').sum().reset_index() # one row per trial; 'count' is the summed dropout count
     df['lf'] = df['count'] < df['count'].quantile(quantile)
     df['lf'] = df['lf'].fillna(-1).astype('int')
     df = reorder_columns(df, ['nct_id', 'lf'])
     return df
 
 def lf_sites(path, quantile=.5):
-    # sites
+    """Success when a trial lists more facilities than the `quantile` of facilities per trial."""
     df = pd.read_csv(os.path.join(path, 'facilities.txt'), sep='|',low_memory=False)
     df.dropna(subset=['name'], inplace=True)
     df = df.groupby('nct_id')['name'].count().sort_values(ascending=False).reset_index()
-    df = df.groupby('nct_id').mean().reset_index() # pd df (NCTID, values, sites)
+    df = df.groupby('nct_id').mean().reset_index() # one row per trial; 'name' is the site count
     df['lf'] = df['name'] > df['name'].quantile(quantile)
     df['lf'] = df['lf'].fillna(-1).astype('int')
     df = reorder_columns(df, ['nct_id', 'lf'])
     return df
 
-def lf_pvalues(path): # any p-value sig is good
-    # pvalues
+def lf_pvalues(path):
+    """Success when any primary-outcome p-value is below 0.05, failure when none is. Trials with no
+    primary-outcome p-value are absent from the frame."""
     df = pd.read_csv(os.path.join(path, 'outcome_analyses.txt'), sep='|', low_memory=False)
     outcomes_df = pd.read_csv(os.path.join(path, 'outcomes.txt'), sep='|')
     primary_outcomes = outcomes_df[outcomes_df['outcome_type'].str.lower()=='primary']
     df = df[df['outcome_id'].isin(primary_outcomes['id'])]
     df.dropna(subset=['p_value'], inplace=True)
 
-    df['lf'] = df['p_value'] < .05 
+    df['lf'] = df['p_value'] < .05
     df = df.groupby('nct_id')[['lf', 'p_value']].mean().reset_index() # multiple pvalues per nct_id
     df['lf'] = df['lf'] > 0 # any p-value sig is good
     df['lf'] = df['lf'].fillna(-1).astype('int')
@@ -126,19 +147,20 @@ def lf_pvalues(path): # any p-value sig is good
     return df
 
 def lf_update_more_recent(path, quantile=.5):
-    # if last update is more much recent than completion date, then it's bad
+    """Success when the last update came less than the `quantile` of update-minus-completion days
+    after completion, failure otherwise (a late update is a bad sign); abstains without both dates."""
     df = pd.read_csv(os.path.join(path, 'studies.txt'), sep='|', low_memory=False)
     df['last_update_submitted_date'] = pd.to_datetime(df['last_update_submitted_date'])
     df['completion_date'] = pd.to_datetime(df['completion_date'])
     df['update_days'] = (df['last_update_submitted_date'] - df['completion_date']).dt.days
-    median = df['update_days'].quantile(quantile) 
-    # print(median)
-    df['lf'] = df['update_days'].apply(lambda x: x < median if pd.notna(x) else x)
+    threshold = df['update_days'].quantile(quantile)
+    df['lf'] = df['update_days'].apply(lambda x: x < threshold if pd.notna(x) else x)
     df['lf'] = df['lf'].fillna(-1).astype('int')
-    df = reorder_columns(df, ['nct_id', 'lf']) 
+    df = reorder_columns(df, ['nct_id', 'lf'])
     return df
 
 def lf_death_ae(path, quantile=.5):
+    """Success when a trial's reported deaths are at or below the `quantile` across trials."""
     df = pd.read_csv(path+'reported_event_totals.txt', sep = '|', low_memory=False)
     df = df[df['event_type'] == 'deaths'].fillna(0)
     df = df.groupby('nct_id')['subjects_affected'].sum().reset_index()
@@ -148,6 +170,7 @@ def lf_death_ae(path, quantile=.5):
     return df
 
 def lf_serious_ae(path, quantile=.5):
+    """Success when a trial's serious adverse events are at or below the `quantile` across trials."""
     df = pd.read_csv(path+'reported_event_totals.txt', sep = '|', low_memory=False)
     df = df[df['event_type'] == 'serious'].fillna(0)
     df = df.groupby('nct_id')['subjects_affected'].sum().reset_index()
@@ -157,6 +180,7 @@ def lf_serious_ae(path, quantile=.5):
     return df
 
 def lf_all_ae(path, quantile=.5):
+    """Success when a trial's adverse events of every type are at or below the `quantile` across trials."""
     df = pd.read_csv(path+'reported_event_totals.txt', sep = '|', low_memory=False).fillna(0)
     df = df.groupby('nct_id')['subjects_affected'].sum().reset_index()
     df['lf'] = df['subjects_affected'] <= df['subjects_affected'].quantile(quantile)
@@ -165,6 +189,7 @@ def lf_all_ae(path, quantile=.5):
     return df
 
 def lf_status(path):
+    """Failure for stopped or unavailable trials, success for 'approved for marketing', else abstain."""
     df = pd.read_csv(path+'studies.txt', sep='|', low_memory=False)
     df['lf'] = -1
     # lower case all status and replace '_' with ' '
@@ -176,21 +201,24 @@ def lf_status(path):
     return df
 
 def lf_amendments(path, quantile=.5):
+    """Success when a trial has more amendments than the `quantile`; `path` is the CSV with an
+    amendment_counts column (--LABELS_AND_TICKERS_PATH)."""
     df = pd.read_csv(path, low_memory=False)
     df.dropna(subset=['amendment_counts'], inplace=True)
     df['lf'] = df['amendment_counts'] > df['amendment_counts'].quantile(quantile)
     df['lf'] = df['lf'].fillna(-1).astype('int')
     df = reorder_columns(df, ['nct_id', 'lf'])
     return df
-    
+
 def lf_stock_price(path):
+    """Success when the sponsor's stock-price trend (moving-average slope, Slope column) is positive."""
     df = pd.read_csv(path, low_memory=False)
     df.dropna(subset=['Slope'], inplace=True)
     df['lf'] = df['Slope'] > 0
     df['lf'] = df['lf'].fillna(-1).astype('int')
     df = reorder_columns(df, ['nct_id', 'lf'])
     return df
-    
+
 #: The released linkage censoring window (extract_outcome_from_trial_linkage.py --censoring_window legacy).
 LEGACY_LINKAGE_WINDOW = '6 months'
 
@@ -254,36 +282,13 @@ def lf_linkage(path, polarity='legacy'):
     df = reorder_columns(df, ['nct_id', 'lf'])
     return df
 
-# def lf_news_headlines(path, path2, quantile=.5):
-#     # df = pd.read_csv(path)
-#     # df = df.fillna(0)qunatile
-#     # sums = df['top_1_sim'] + df['top_2_sim'] + df['top_3_sim']
-#     # df['lf'] = sums > sums.quantile(.5)
-#     # df['lf'] = df['lf'].astype('int')
-#     # df = reorder_columns(df, ['nct_id', 'lf'])
-#     news_df = pd.read_csv(path2, low_memory=False)
-#     df = pd.read_csv(path, low_memory=False)
-#     for i in range(1, 4):
-#         thresh = df[f'top_{i}_sim'].quantile(quantile)
-#         # print(thresh)
-#         df['top_'+str(i)] = df.apply(lambda x: news_df.iloc[int(x[f'top_{i}'])]['sentiment'] if x[f'top_{i}_sim'] > thresh else 'None', axis=1)
-
-#     # get mode of top 3 sentiments if not None
-#     df['valid_sentiments'] = df[['top_1', 'top_2', 'top_3']].apply(lambda x: [i for i in x if i != 'None' and i != 'Neutral'], axis=1)
-#     # df['mode'] = df['valid_sentiments'].apply(lambda x: max(set(x), key=x.count) if x else 'None')
-#     df['mode'] = df['valid_sentiments'].apply(lambda x: Counter(x).most_common(1)[0][0] if len(x)>0 else 'None')
-#     df['lf'] = -1
-#     df.loc[df['mode']=='Negative', ['lf']] = 0
-#     df.loc[df['mode']=='Positive', ['lf']] = 1
-#     df['lf'] = df['lf'].astype('int')
-#     df = reorder_columns(df, ['nct_id', 'lf'])
-#     return df
 def lf_news_headlines(path):
+    """Pass through the news-sentiment vote precomputed in the CSV's lf column (--STUDIES_WITH_NEWS_PATH)."""
     df = pd.read_csv(path, low_memory=False)
     df['lf'] = df['lf'].astype('int')
     df = reorder_columns(df, ['nct_id', 'lf'])
     return df
-           
+
 def lf_gpt(path, polarity='legacy'):
     # 'Not sure' is the model declining to call the outcome. Under 'legacy' it votes failure, as in the
     # release; under 'abstain' it votes -1. This matters more than it looks. Checked against the
@@ -312,57 +317,48 @@ HINT_SPLITS_HELDOUT = ('train', 'valid')
 
 
 def hint_train_lf(path, splits=HINT_SPLITS_LEGACY):
+    """TOP/HINT labels as votes, read from the phase*{split}.csv files under `path`."""
     all_files = []
     for split in splits:
         all_files += glob.glob(os.path.join(path, f"phase*{split}.csv"))
     assert all_files, f'no TOP/HINT files matched phase*{{{",".join(splits)}}}.csv under {path}'
     hint = pd.concat((pd.read_csv(f, low_memory=False) for f in all_files))
     hint.rename(columns={'nctid': 'nct_id'}, inplace=True)
-    # print(hint['label'].value_counts())
     hint['lf'] = -1
     hint.loc[hint['label']==1, ['lf']] = 1
     hint.loc[hint['label']==0, ['lf']] = 0
     hint = reorder_columns(hint, ['nct_id', 'lf'])
     return hint
 
-def get_lfs_by_name(func_name, quantile, 
-                    path, 
+#: Quantile-thresholded labeling functions that read an AACT table under --CTTI_PATH.
+CTTI_QUANTILE_LFS = {
+    'num_sponsors': lf_num_sponsors,
+    'num_patients': lf_num_patients,
+    'patient_drop': lf_patient_drop,
+    'sites': lf_sites,
+    'update_more_recent': lf_update_more_recent,
+    'death_ae': lf_death_ae,
+    'serious_ae': lf_serious_ae,
+    'all_ae': lf_all_ae,
+}
+
+#: The functions --get_thresholds tunes, in the row order of the lf_each_thresh table it writes.
+THRESHOLD_LFS = list(CTTI_QUANTILE_LFS) + ['amendments']
+
+
+def get_lfs_by_name(func_name, quantile,
+                    path,
                     LABELS_AND_TICKERS_PATH):
-    # funcs_all_name = ['num_sponsors', 'num_patients', 'patient_drop', 'sites', 'pvalues', 'update_more_recent', 'death_ae', 'serious_ae', 'all_ae', 'amendments', 'news_headlines']
-    # funcs_all = [lf_num_sponsors(quantile=quantile), 
-    #              lf_num_patients(quantile=quantile), 
-    #              lf_patient_drop(quantile=quantile), 
-    #              lf_sites(quantile=quantile), 
-    #              lf_pvalues(quantile=quantile), 
-    #              lf_update_more_recent(quantile=quantile), 
-    #              lf_death_ae(quantile=quantile), 
-    #              lf_serious_ae(quantile=quantile), 
-    #              lf_all_ae(quantile=quantile), 
-    #              lf_amendments(quantile=quantile), 
-    #              lf_news_headlines(quantile=quantile)]
-    if func_name == 'num_sponsors':
-        return lf_num_sponsors(path=path, quantile=quantile)
-    elif func_name == 'num_patients':
-        return lf_num_patients(path=path, quantile=quantile)
-    elif func_name == 'patient_drop':
-        return lf_patient_drop(path=path, quantile=quantile)
-    elif func_name == 'sites':
-        return lf_sites(path=path, quantile=quantile)
-    elif func_name == 'pvalues':
-        return lf_pvalues(path=path, quantile=quantile)
-    elif func_name == 'update_more_recent':
-        return lf_update_more_recent(path=path, quantile=quantile)
-    elif func_name == 'death_ae':
-        return lf_death_ae(path=path, quantile=quantile)
-    elif func_name == 'serious_ae':
-        return lf_serious_ae(path=path, quantile=quantile)
-    elif func_name == 'all_ae':
-        return lf_all_ae(path=path, quantile=quantile)
-    elif func_name == 'amendments':
+    """Run the labeling function named in the threshold table at `quantile`. CTTI functions read
+    `path`; amendments reads LABELS_AND_TICKERS_PATH; pvalues has no threshold and ignores `quantile`."""
+    if func_name in CTTI_QUANTILE_LFS:
+        return CTTI_QUANTILE_LFS[func_name](path=path, quantile=quantile)
+    if func_name == 'amendments':
         return lf_amendments(quantile=quantile, path=LABELS_AND_TICKERS_PATH)
-    else:
-        print('func_name not found', func_name)
-        return None
+    if func_name == 'pvalues':
+        return lf_pvalues(path=path)
+    raise ValueError(f'unknown labeling function {func_name!r} in the threshold table; '
+                     f'expected one of {THRESHOLD_LFS + ["pvalues"]}')
 
 def lf_column_names(dedupe_lfs=False):
     """Column layout of the vote matrix. The legacy layout repeats hint/status/gpt/linkage as
@@ -387,8 +383,25 @@ def split_hint_supervision(L, columns):
     return n_hint_cols, L[valid, n_hint_cols:], L[valid, 0], L[:, n_hint_cols:]
 
 
+def select_best_thresholds(lf_each_thresh_path):
+    """Read the lf_each_thresh table that --get_thresholds writes and keep, for each (labeling
+    function, phase), the row with the highest TOP accuracy, provided it is above 0.5.
+
+    Every column comes back as a string, and the maximum is taken over the string column, as in the
+    release. A (function, phase) pair with no rows gets no threshold."""
+    lf_thresh_df = pd.read_csv(lf_each_thresh_path, low_memory=False).sort_values(['lf', 'phase','acc'], ascending=False).astype(str)
+    lf_thresh_df['best_thresh'] = 0
+    for lf in lf_thresh_df['lf'].unique():
+        for phase in ['1', '2', '3']:
+            best_acc = lf_thresh_df[(lf_thresh_df['phase']==phase) & (lf_thresh_df['lf']==lf)]['acc'].max()
+            if float(best_acc) > .5:   # NaN when the pair has no rows
+                lf_thresh_df.loc[(lf_thresh_df['phase']==phase) & (lf_thresh_df['lf']==lf) & (lf_thresh_df['acc']==best_acc), 'best_thresh'] = 1
+    lf_thresh_df = lf_thresh_df[lf_thresh_df['best_thresh']==1]
+    return lf_thresh_df.drop_duplicates(subset=['lf', 'phase']).reset_index(drop=True)
+
+
 def get_lfs(lf_each_thresh_path,
-            path, 
+            path,
             HINT_PATH,
             GPT_PATH,
             LINKAGE_PATH,
@@ -399,16 +412,12 @@ def get_lfs(lf_each_thresh_path,
             dedupe_lfs=False,
             hint_splits=HINT_SPLITS_LEGACY,
             lf_polarity='legacy'):
-    lf_thresh_df = pd.read_csv(lf_each_thresh_path, low_memory=False).sort_values(['lf', 'phase','acc'], ascending=False).astype(str)
-    lf_thresh_df['best_thresh'] = 0
-    for lf in lf_thresh_df['lf'].unique():
-        for phase in ['1', '2', '3']:
-            max = lf_thresh_df[(lf_thresh_df['phase']==phase) & (lf_thresh_df['lf']==lf)]['acc'].max()
-            if eval(max) > .5:
-                lf_thresh_df.loc[(lf_thresh_df['phase']==phase) & (lf_thresh_df['lf']==lf) & (lf_thresh_df['acc']==max), 'best_thresh'] = 1
-    lf_thresh_df = lf_thresh_df[lf_thresh_df['best_thresh']==1]
-    lf_thresh_df = lf_thresh_df.drop_duplicates(subset=['lf', 'phase']).reset_index(drop=True)
-    
+    """One vote matrix per phase: nct_id, then one column per labeling function (-1 where a function
+    has no vote on a trial). The fixed functions come first (lf_column_names), then the
+    threshold-selected ones for that phase. no_hint=True uses the median for every threshold-selected
+    function instead of its tuned quantile."""
+    lf_thresh_df = select_best_thresholds(lf_each_thresh_path)
+
     status_lf = lf_status(path=path).iloc[:,:2] # only keep nct_id and lf
     hint_lf = hint_train_lf(path=HINT_PATH, splits=hint_splits).iloc[:,:2] # only keep nct_id and lf
     gpt_lf = lf_gpt(path=GPT_PATH, polarity=lf_polarity).iloc[:,:2] # only keep nct_id and lf
@@ -447,48 +456,147 @@ def get_lfs(lf_each_thresh_path,
     for phase in ['1', '2', '3']:
         phase_lfs = known_lfs_list.copy()
         phase_df_names = df_names.copy()
-        for i, row in lf_thresh_df[lf_thresh_df['phase']==phase].iterrows():
-            if no_hint == True:
+        for _, row in lf_thresh_df[lf_thresh_df['phase']==phase].iterrows():
+            if no_hint:
                 quantile = .5
             else:
-                quantile = eval(row['quantile'])
+                quantile = float(row['quantile'])
             print("lf", row['lf'], "phase", row['phase'], "quantile", quantile)
             lf = get_lfs_by_name(row['lf'], quantile, path=path, LABELS_AND_TICKERS_PATH=LABELS_AND_TICKERS_PATH)
             phase_lfs.append(lf.iloc[:,:2]) # only keep nct_id and lf
 
+            # a name already present (as a substring) gets a numeric suffix, e.g. pvalues -> pvalues2
             lf_name = str(row['lf'])
-            occurence = len([x for x in phase_df_names if lf_name in x])
-            if occurence > 0:
-                lf_name = lf_name + str(occurence+1)
+            occurrence = len([x for x in phase_df_names if lf_name in x])
+            if occurrence > 0:
+                lf_name = lf_name + str(occurrence+1)
             phase_df_names.append(lf_name)
 
+        # NOTE: rows follow the iteration order of this set, which depends on string hashing, so the
+        # row order of the vote matrix (and anything fit on it with a fixed seed, e.g. RF) is only
+        # reproducible across runs with a fixed PYTHONHASHSEED.
         all_ids = set() # set of all nct_ids
         for df in phase_lfs:
             all_ids = all_ids | set(df['nct_id'])
         all_df = pd.DataFrame(all_ids, columns=['nct_id']) # combine all dfs
 
         for i, df in enumerate(phase_lfs):
-            # print(phase_df_names[i], all_df.columns, df.columns)
             all_df = pd.merge(all_df, df.rename(columns={'lf':phase_df_names[i]}), on='nct_id', how='left')
         all_df = all_df.fillna(-1)
         phase_dfs.append(all_df)
 
     return phase_dfs
 
-if __name__=='__main__':
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--LF_EACH_THRESH_PATH', type=str, default='./lf_each_thresh.csv')
-    parser.add_argument('--CTTI_PATH', type=str, default='../CTTI/')
-    parser.add_argument('--HINT_PATH', type=str, default='./clinical-trial-outcome-prediction/data/')
+
+def compute_lf_thresholds(hint, study_df, ctti_path, labels_and_tickers_path, quantile_list=QUANTILE_GRID):
+    """The lf_each_thresh table: every threshold labeling function (THRESHOLD_LFS) at every candidate
+    quantile, scored per phase against the TOP labels in `hint`.
+
+    Each row holds the vote counts on the TOP trials of the phase, the share of success votes, the
+    coverage over all `study_df` trials of the phase, and accuracy and Cohen's kappa against TOP. A
+    (function, phase) pair with no success or failure vote on the TOP trials is skipped. Values are
+    the strings of the comma-joined row, as released, so every field after the first carries a
+    leading space."""
+    output = []
+    for quantile in tqdm(quantile_list):
+        funcs_all = [get_lfs_by_name(name, quantile, path=ctti_path, LABELS_AND_TICKERS_PATH=labels_and_tickers_path)
+                     for name in THRESHOLD_LFS]
+
+        for name, lf_df in zip(THRESHOLD_LFS, funcs_all):
+            for phase in ['1', '2', '3']:
+                hint_phase_df = hint[hint['phase'].str.contains(phase)]
+                funcs = lf_df[lf_df['nct_id'].isin(hint_phase_df['nct_id'])]
+                value_dict = funcs['lf'].value_counts().to_dict()
+
+                for key in [-1.0, 0.0, 1.0]:
+                    if key not in value_dict:
+                        value_dict[key] = 0
+                if value_dict[1.0] + value_dict[0.0] == 0:
+                    print(f"no positive or negative labels for {name} in phase {phase}")
+                    continue
+                positive_perc = value_dict[1.0] / (value_dict[1.0] + value_dict[0.0])
+
+                len_all_trials = study_df[study_df['phase'].str.contains(phase)].shape[0]
+                coverage = sum([value_dict[k] for k in value_dict.keys() if k!=-1.0]) / len_all_trials
+
+                combined = pd.merge(hint_phase_df.drop(columns=['lf']), funcs, on='nct_id', how='left')
+                combined = combined[combined['lf'] != -1].dropna(subset=['lf'])
+
+                output.append(f"{name}, {phase}, {quantile}, {value_dict[-1.0]}, {value_dict[0.0]}, {value_dict[1.0]}, {positive_perc}, {coverage}, {accuracy_score(combined['label'], combined['lf'])}, {cohen_kappa_score(combined['label'], combined['lf'])}")
+    return pd.DataFrame([x.split(',') for x in output], columns=['lf', 'phase', 'quantile', '-1.0', '0.0', '1.0', 'positive_perc', 'coverage', 'acc', 'ck'])
+
+
+def print_scores(tag, combined):
+    """Print accuracy, F1, PR-AUC, ROC-AUC and Cohen's kappa of combined['pred'] against combined['label']."""
+    print(tag,',', accuracy_score(combined['label'], combined['pred']), ',',
+        f1_score(combined['label'], combined['pred']), ',',
+        average_precision_score(combined['label'], combined['pred']), ',',
+        roc_auc_score(combined['label'], combined['pred']), ',',
+        cohen_kappa_score(combined['label'], combined['pred']))
+
+
+def parse_bool(value):
+    """argparse type for True/False flags. `type=bool` reads any non-empty string, 'False' included, as True."""
+    lowered = str(value).strip().lower()
+    if lowered in ('true', 't', 'yes', 'y', '1'):
+        return True
+    if lowered in ('false', 'f', 'no', 'n', '0'):
+        return False
+    raise argparse.ArgumentTypeError(f'expected True or False, got {value!r}')
+
+
+def parse_skip_list(text):
+    """--SKIP_LIST is a Python list literal of vote-matrix column names, e.g. "['new_headlines']"."""
+    if text is None:
+        return None
+    skip_list = ast.literal_eval(text)
+    assert isinstance(skip_list, list), "SKIP_LIST should be a list of strings"
+    assert all(isinstance(x, str) for x in skip_list), "SKIP_LIST should contain only strings"
+    return skip_list
+
+
+def parse_hint_splits(text):
+    """--hint_splits 'train,valid,test' -> ('train', 'valid', 'test')."""
+    hint_splits = tuple(s.strip() for s in text.split(',') if s.strip())
+    assert set(hint_splits) <= {'train', 'valid', 'test'}, f'unknown hint split in {hint_splits}'
+    return hint_splits
+
+
+def parse_class_balance(text):
+    """--class_balance: one success prior for all three phases, or one per phase."""
+    class_balance = [float(x) for x in text.split(',')]
+    if len(class_balance) == 1:
+        class_balance = class_balance * 3
+    assert len(class_balance) == 3, '--class_balance takes one value or one per phase'
+    assert all(0 < p < 1 for p in class_balance), '--class_balance values must lie in (0, 1)'
+    return class_balance
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(description='Combine the CTO labeling functions into trial outcome labels.')
+    parser.add_argument('--LF_EACH_THRESH_PATH', type=str, default='./lf_each_thresh.csv',
+                        help='Per-phase threshold table: written by --get_thresholds=True, read by every run.')
+    parser.add_argument('--CTTI_PATH', type=str, default='../CTTI/',
+                        help='Directory of AACT pipe-delimited tables. Keep the trailing slash.')
+    parser.add_argument('--HINT_PATH', type=str, default='./clinical-trial-outcome-prediction/data/',
+                        help='TOP/HINT data directory holding phase*_{train,valid,test}.csv.')
     parser.add_argument('--GPT_PATH', type=str, default='../llm_prediction_on_pubmed/pubmed_gpt_outcomes.csv')
     parser.add_argument('--LINKAGE_PATH', type=str, default='../clinical_trial_linkage/Merged_(ALL)_trial_linkage_outcome_df_FDA_updated.csv')
-    parser.add_argument('--LABELS_AND_TICKERS_PATH', type=str, default='../stock_price/labels_and_tickers.csv')
+    parser.add_argument('--LABELS_AND_TICKERS_PATH', type=str, default='../stock_price/labels_and_tickers.csv',
+                        help='CSV with nct_id, Slope (stock price) and amendment_counts columns.')
     parser.add_argument('--STUDIES_WITH_NEWS_PATH', type=str, default='../news_headlines/studies_with_news.csv')
-    parser.add_argument('--CTO_GOLD_PATH', type=str, default='/srv/local/data/CTO/outcome_labels/final_cto_labels_2020_2024.csv"')
-    parser.add_argument('--label_mode', type=str, default='DP')
-    parser.add_argument('--get_thresholds', type=bool, default=False)
+    parser.add_argument('--CTO_GOLD_PATH', type=str, default=None,
+                        help='Required. CTO gold labels (nct_id, labels, phase): held out of threshold '
+                             'tuning and used to score the produced labels.')
+    parser.add_argument('--label_mode', type=str, default='DP', choices=LABEL_MODES,
+                        help="DP: Snorkel LabelModel; DP_nohint: the same without the hint columns; "
+                             "MV: majority vote; RF/SVM/LR: classifier on the other votes, supervised by "
+                             "the hint labeling function.")
+    parser.add_argument('--get_thresholds', type=parse_bool, default=False,
+                        help='True: recompute --LF_EACH_THRESH_PATH before labeling.')
     parser.add_argument('--SAVE_PATH', type=str, default="./")
-    parser.add_argument('--SKIP_LIST', type=str, default=None, help="List of lfs to skip, e.g. ['hint_train', 'status']")
+    parser.add_argument('--SKIP_LIST', type=str, default=None,
+                        help="Python list literal of vote-matrix columns to leave out, e.g. \"['new_headlines']\".")
     parser.add_argument('--lf_duplication', type=str, default='legacy', choices=['legacy', 'dedupe'],
                         help="'legacy' repeats hint/status/gpt/linkage as byte-identical columns, as "
                              "released. 'dedupe' emits one column per distinct labeling function, "
@@ -508,34 +616,31 @@ if __name__=='__main__':
                         help="DP-mode success prior, per phase, comma-separated. The released value "
                              "is a single number reused for all three phases and all years; the "
                              "observed success share moves by more than 0.25 over the covered decade.")
-    args = parser.parse_args()
+    return parser
+
+
+def parse_args(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.CTO_GOLD_PATH is None:
+        parser.error('--CTO_GOLD_PATH is required: the CTO gold labels are held out of threshold tuning '
+                     'and used to score the labels.')
+    return args
+
+
+if __name__=='__main__':
+    args = parse_args()
     print(args)
+    args.SKIP_LIST = parse_skip_list(args.SKIP_LIST)
     if args.SKIP_LIST is not None:
-        args.SKIP_LIST = eval(args.SKIP_LIST) 
-        assert isinstance(args.SKIP_LIST, list), "SKIP_LIST should be a list of strings"
-        assert all(isinstance(x, str) for x in args.SKIP_LIST), "SKIP_LIST should contain only strings"
-        print(type(args.SKIP_LIST), args.SKIP_LIST)
-
-    hint_splits = tuple(s.strip() for s in args.hint_splits.split(',') if s.strip())
-    assert set(hint_splits) <= {'train', 'valid', 'test'}, f'unknown hint split in {hint_splits}'
-
-    class_balance = [float(x) for x in args.class_balance.split(',')]
-    if len(class_balance) == 1:
-        class_balance = class_balance * 3
-    assert len(class_balance) == 3, '--class_balance takes one value or one per phase'
-    assert all(0 < p < 1 for p in class_balance), '--class_balance values must lie in (0, 1)'
+        print('SKIP_LIST', args.SKIP_LIST)
+    hint_splits = parse_hint_splits(args.hint_splits)
+    class_balance = parse_class_balance(args.class_balance)
 
     cto_gold = pd.read_csv(args.CTO_GOLD_PATH)
     cto_gold.rename(columns={'labels': 'label'}, inplace=True)
     cto_gold = cto_gold[cto_gold['label'] != -1]
     print('cto_gold', cto_gold['label'].value_counts())
-
-    # # all_files = glob.glob(os.path.join(path, "phase*train.csv")) + glob.glob(os.path.join(path, "phase*valid.csv")) + glob.glob(os.path.join(path, "phase*test.csv"))
-    # all_files = glob.glob(os.path.join(args.HINT_PATH, "phase*test.csv"))
-    # cto_gold = pd.concat((pd.read_csv(f, low_memory=False) for f in all_files))
-    # cto_gold.rename(columns={'nctid': 'nct_id'}, inplace=True)
-    # print('cto_gold', cto_gold['label'].value_counts())
-
 
     study_df = pd.read_csv(os.path.join(args.CTTI_PATH, 'studies.txt'), sep='|', low_memory=False)
     study_df.dropna(subset=['phase'], inplace=True)
@@ -556,62 +661,14 @@ if __name__=='__main__':
     hint = hint[~hint['nct_id'].isin(set(cto_gold['nct_id']))]
     print('hint', hint['lf'].value_counts())
 
-    if args.get_thresholds == True:
-        # quantile_list = [.1, .2, .3, .4, .5, .6, .7, .8, .9,]
-        quantile_list = np.linspace(.05, .95, 19)
-
-        # funcs_all_name = ['num_sponsors', 'num_patients', 'patient_drop', 'sites', 'pvalues', 'update_more_recent', 'death_ae', 'serious_ae', 'all_ae', 'status', 'amendments', 'news_headlines']
-        funcs_all_name = ['num_sponsors', 'num_patients', 'patient_drop', 'sites', 'update_more_recent', 'death_ae', 'serious_ae', 'all_ae', 'amendments']
-
-        output = []
-        for quantile in tqdm(quantile_list):
-            funcs_all = [
-                lf_num_sponsors(quantile=quantile, path=args.CTTI_PATH), 
-                lf_num_patients(quantile=quantile, path=args.CTTI_PATH),
-                lf_patient_drop(quantile=quantile, path=args.CTTI_PATH),
-                lf_sites(quantile=quantile, path=args.CTTI_PATH), 
-                lf_update_more_recent(quantile=quantile, path=args.CTTI_PATH), 
-                lf_death_ae(quantile=quantile, path=args.CTTI_PATH), 
-                lf_serious_ae(quantile=quantile, path=args.CTTI_PATH),
-                lf_all_ae(quantile=quantile, path=args.CTTI_PATH),
-                lf_amendments(quantile=quantile, path=args.LABELS_AND_TICKERS_PATH),
-                ]
-
-            for i in range(len(funcs_all)):
-                for phase in ['1', '2', '3']:
-                    names = funcs_all_name[i]
-
-                    hint_phase_df = hint[hint['phase'].str.contains(phase)]
-                    funcs = funcs_all[i][funcs_all[i]['nct_id'].isin(hint_phase_df['nct_id'])]
-                    value_dict = funcs['lf'].value_counts().to_dict()
-
-                    for key in [-1.0, 0.0, 1.0]:
-                        if key not in value_dict:
-                            value_dict[key] = 0
-                    if value_dict[1.0] + value_dict[0.0] == 0:
-                        positive_perc = 0
-                        print(f"no positive or negative labels for {names} in phase {phase}")
-                        continue
-                        # quit()
-                    else:
-                        positive_perc = value_dict[1.0] / (value_dict[1.0] + value_dict[0.0])
-
-                    len_all_trials = study_df[study_df['phase'].str.contains(phase)].shape[0]
-                    coverage = sum([value_dict[k] for k in value_dict.keys() if k!=-1.0]) / len_all_trials
-
-                    # print(hint_phase_df.copy().columns, funcs.columns)
-                    combined = pd.merge(hint_phase_df.copy().drop(columns=['lf']), funcs, on='nct_id', how='left')
-                    combined = combined[combined['lf'] != -1].dropna(subset=['lf'])
-
-                    output.append(f"{names}, {phase}, {quantile}, {value_dict[-1.0]}, {value_dict[0.0]}, {value_dict[1.0]}, {positive_perc}, {coverage}, {accuracy_score(combined['label'], combined['lf'])}, {cohen_kappa_score(combined['label'], combined['lf'])}")
-                    # print(output[-1])
-        df = pd.DataFrame([x.split(',') for x in output], columns=['lf', 'phase', 'quantile', '-1.0', '0.0', '1.0', 'positive_perc', 'coverage', 'acc', 'ck'])
-        df.to_csv(args.LF_EACH_THRESH_PATH, index=False)
+    if args.get_thresholds:
+        lf_each_thresh = compute_lf_thresholds(hint, study_df, args.CTTI_PATH, args.LABELS_AND_TICKERS_PATH)
+        lf_each_thresh.to_csv(args.LF_EACH_THRESH_PATH, index=False)
 
     # ==== load best thresholds ====
-    no_hint = True if args.label_mode != 'DP' else False # do not compute thresholds if not using DP
+    no_hint = args.label_mode != 'DP' # outside DP mode every threshold function uses the median
     df_list = get_lfs(lf_each_thresh_path=args.LF_EACH_THRESH_PATH,
-                                 path=args.CTTI_PATH, 
+                                 path=args.CTTI_PATH,
                                  HINT_PATH=args.HINT_PATH,
                                  GPT_PATH=args.GPT_PATH,
                                  LINKAGE_PATH=args.LINKAGE_PATH,
@@ -632,23 +689,17 @@ if __name__=='__main__':
             f'--label_mode {args.label_mode} takes its supervision from the hint labeling function, '
             'but no hint_train column is present. Do not skip it in this mode.')
 
-
-    # ==== fit dp ====
-    # bad_top_test_df = pd.read_csv('./manual_labels/mismatched_status.csv').rename(columns={'nctid': 'nct_id'})
+    # ==== fit the label model, per phase ====
     all_combineds = []
     all_combined_full = []
-    all_phases = ['1', '2', '3']
 
     print("phase, acc, f1, prauc, rocauc, kappa")
-    for i in [0,1,2]:
-        phase = all_phases[i]
+    for i, phase in enumerate(['1', '2', '3']):
         df2 = df_list[i].copy()
-        # subset on phase
-
-        df2 = df2[df2['nct_id'].isin(study_df[study_df['phase'].str.contains(phase)]['nct_id'])]
+        df2 = df2[df2['nct_id'].isin(study_df[study_df['phase'].str.contains(phase)]['nct_id'])] # trials of this phase
         df2['pred'] = -1
-        # df2 = df2.sort_values('nct_id')
-        # subset on intervention type
+        # L is every column after nct_id, so its last column is the all -1 'pred' placeholder just
+        # added: an always-abstaining vote, as released.
         L = df2.iloc[:,1:].values.astype('int')
         if args.label_mode in ['RF', 'SVM', 'LR']:
             # Y is the hint labeling function itself, so in these modes the "weak supervision" is
@@ -660,32 +711,18 @@ if __name__=='__main__':
             if args.label_mode == 'RF':
                 model = RandomForestClassifier(n_estimators=1000, max_depth=4, random_state=0)
             elif args.label_mode == 'SVM':
-                model = CalibratedClassifierCV()
+                model = CalibratedClassifierCV()   # calibrates its default estimator, a LinearSVC
             elif args.label_mode == 'LR':
                 model = LogisticRegression(random_state=0, max_iter=2000)
-            # pred = XGBClassifier(n_estimators=100, max_depth=5, random_state=0).fit(X1,Y).predict(X2)
-            # model = LinearSVC(random_state=0)
-            # model = LogisticRegression(random_state=0, max_iter=2000)
             label_model_pred_proba = model.fit(X1,Y).predict_proba(X2)[:,1]
             label_model_pred = model.predict(X2)
-        elif args.label_mode == 'DP':
-            positive_props = class_balance
-            lrs = [.01, .01, .01]
+        elif args.label_mode in ['DP', 'DP_nohint']:
+            L_fit = L if args.label_mode == 'DP' else L[:,n_hint_cols:] # DP_nohint drops the hint columns
+            positive_prop = class_balance[i]
             label_model = LabelModel(verbose=False, cardinality=2)
-            # label_model = MajorityLabelVoter(cardinality=2)
-            positive_prop = positive_props[i]
-            label_model.fit(L, class_balance=[1-positive_prop, positive_prop], seed=0, lr=lrs[i], n_epochs=300)
-            label_model_pred_proba = label_model.predict_proba(L)[:,1]
-            label_model_pred = label_model.predict(L)
-        elif args.label_mode == 'DP_nohint':
-            positive_props = class_balance
-            lrs = [.01, .01, .01]
-            label_model = LabelModel(verbose=False, cardinality=2)
-            # label_model = MajorityLabelVoter(cardinality=2)
-            positive_prop = positive_props[i]
-            label_model.fit(L[:,n_hint_cols:], class_balance=[1-positive_prop, positive_prop], seed=0, lr=lrs[i], n_epochs=300)
-            label_model_pred_proba = label_model.predict_proba(L[:,n_hint_cols:])[:,1]
-            label_model_pred = label_model.predict(L[:,n_hint_cols:])
+            label_model.fit(L_fit, class_balance=[1-positive_prop, positive_prop], seed=0, lr=DP_LR, n_epochs=DP_EPOCHS)
+            label_model_pred_proba = label_model.predict_proba(L_fit)[:,1]
+            label_model_pred = label_model.predict(L_fit)
         elif args.label_mode == 'MV':
             label_model = MajorityLabelVoter(cardinality=2)
             label_model_pred_proba = label_model.predict_proba(L)[:,1]
@@ -730,8 +767,7 @@ if __name__=='__main__':
         else:
             print(f'override_mode=vote: status and pvalues left to the label model for phase {phase}')
 
-        df2['pred_proba'] = df2['pred']
-        df2['pred_proba'] = df2['pred_proba'].astype(float)
+        df2['pred_proba'] = df2['pred'].astype(float)
         mask = df2['pred'] == -1
 
         # apply labelmodel pred where pred == -1
@@ -743,30 +779,18 @@ if __name__=='__main__':
         all_combined_full.append(df2)
 
         gold_df = cto_gold[cto_gold['phase'].str.contains(phase)]
-        # gold_df['label'] = gold_df['label'].apply(lambda x: status_mapping[x] if x in status_mapping else x)
-        # gold_df = gold_df[~gold_df['nct_id'].isin(bad_top_test_df['nct_id'])]
         combined = pd.merge(gold_df, df2, on='nct_id', how='left')
         combined = combined.dropna(subset=['pred'])
         combined = combined[combined['pred'] != -1]
-        # print(phase, hint_subset.shape, combined.shape)
-        print(phase,',', accuracy_score(combined['label'], combined['pred']), ',',
-            f1_score(combined['label'], combined['pred']), ',', 
-            average_precision_score(combined['label'], combined['pred']), ',',
-            roc_auc_score(combined['label'], combined['pred']), ',',
-            cohen_kappa_score(combined['label'], combined['pred']))
+        print_scores(phase, combined)
 
         all_combineds.append(combined)
 
     combined = pd.concat(all_combineds)
-    print('all',',', accuracy_score(combined['label'], combined['pred']), ',',
-        f1_score(combined['label'], combined['pred']), ',', 
-        average_precision_score(combined['label'], combined['pred']), ',',
-        roc_auc_score(combined['label'], combined['pred']), ',',
-        cohen_kappa_score(combined['label'], combined['pred']))
-    
+    print_scores('all', combined)
+
     # save results
-    if os.path.exists(args.SAVE_PATH) == False:
-        os.makedirs(args.SAVE_PATH)
+    os.makedirs(args.SAVE_PATH, exist_ok=True)
 
     # Provenance. Without this, a released label cannot be traced to the configuration that produced
     # it: the label depends on the as-of date, the censoring window, the class-balance prior, whether
@@ -796,12 +820,11 @@ if __name__=='__main__':
         'lf_each_thresh_path': args.LF_EACH_THRESH_PATH,
         'written_utc': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
     }
-    with open(os.path.join(args.SAVE_PATH, f'run_config_{args.label_mode.lower()}.json'), 'w') as f:
+    mode = args.label_mode.lower()
+    with open(os.path.join(args.SAVE_PATH, f'run_config_{mode}.json'), 'w') as f:
         json.dump(run_config, f, indent=2)
     print('run config ->', run_config)
 
-    combined.to_csv(os.path.join(args.SAVE_PATH, f'combined_eval_{args.label_mode.lower()}.csv'), index=False)
-    all_combined_full[0].to_csv(os.path.join(args.SAVE_PATH, f'phase1_{args.label_mode.lower()}.csv'), index=False)
-    all_combined_full[1].to_csv(os.path.join(args.SAVE_PATH, f'phase2_{args.label_mode.lower()}.csv'), index=False)
-    all_combined_full[2].to_csv(os.path.join(args.SAVE_PATH, f'phase3_{args.label_mode.lower()}.csv'), index=False)
-
+    combined.to_csv(os.path.join(args.SAVE_PATH, f'combined_eval_{mode}.csv'), index=False)
+    for phase_num, phase_df in enumerate(all_combined_full, start=1):
+        phase_df.to_csv(os.path.join(args.SAVE_PATH, f'phase{phase_num}_{mode}.csv'), index=False)
