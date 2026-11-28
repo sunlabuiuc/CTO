@@ -1,14 +1,21 @@
-from ast import arg
-from re import match
-import pandas as pd
-from datetime import datetime
-from collections import OrderedDict
-import numpy as np
-from tqdm import tqdm
+"""Step 5 of the linkage pipeline: match Orange Book approvals to Phase 3 (and Phase 2/Phase 3) drug
+trials and relabel every matched trial as a 'Success'.
+
+For each approval, the candidate trials completed 60 to 730 days before it; those whose generic
+names contain the approved ingredient are scored with a cross-encoder, and the closest-completing of
+the top five is matched. Reads <save_path>/../trial_info.json, <save_path>/outcome_labels/
+Merged_(ALL)_trial_linkage_outcome_df.csv and the Orange Book products.txt under FDA/FDA_new/ next to
+clinical_trial_linkage/. Writes <save_path>/phase_3_fda_matched.csv and
+<save_path>/outcome_labels/Merged_all_trial_linkage_outcome_df__FDA_updated.csv.
+"""
+import argparse
 import json
 import os
-from datetime import timedelta
-import argparse
+from collections import OrderedDict
+from datetime import datetime, timedelta
+
+import pandas as pd
+from tqdm import tqdm
 # sentence_transformers is imported at the entry point rather than here. The cross-encoder is only
 # ever constructed in __main__ and passed in as an argument, and importing it at module scope pulls
 # in torch, which means nothing in this file can be imported or tested without a full GPU stack.
@@ -18,23 +25,23 @@ warnings.filterwarnings('ignore')
 
 
 def get_sub_search_group_FDA_approval(approval_dict, phase_3_trials_df):
+        """The trials that completed 60 to 730 days before the approval. Also rewrites
+        phase_3_trials_df['completion_date'] in place as YYYY-MM-DD strings."""
         fda_approval_date = approval_dict['Approval_Date']
-        
-        # get all the trial with completion date before the approval date in the phase_3_trials_df
+
+        # get all the trial with completion date at least 60 days before the approval date in the phase_3_trials_df
         phase_3_trials_df['completion_date'] = pd.to_datetime(phase_3_trials_df['completion_date'])
         phase_3_trials_df['completion_date'] = phase_3_trials_df['completion_date'].dt.strftime('%Y-%m-%d')
-        # similar_trials = phase_3_trials_df[phase_3_trials_df['completion_date'] < fda_approval_date]
         similar_trials = phase_3_trials_df[phase_3_trials_df['completion_date'] < (datetime.strptime(fda_approval_date, '%Y-%m-%d') - timedelta(days=60)).strftime('%Y-%m-%d')]
         # remove the trials with completion date 2 years before the approval date
         similar_trials = similar_trials[similar_trials['completion_date'] > (datetime.strptime(fda_approval_date, '%Y-%m-%d') - timedelta(days=730)).strftime('%Y-%m-%d')]
-                
 
         return similar_trials
 
+
 def match_FDA_approval_to_trials(approval_dict, similar_trials,cross_encoder):
+    """nctid of the trial matched to one approval, or '' if there is none."""
     ingredient = approval_dict['Ingredient'].lower()
-    applicant  = approval_dict['Applicant'].lower()
-    trade_name = approval_dict['Trade_Name'].lower()
     fda_approval_date = pd.to_datetime(approval_dict['Approval_Date'], format="%Y-%m-%d")
     
     # Ensure each element in the columns is a string
@@ -52,7 +59,6 @@ def match_FDA_approval_to_trials(approval_dict, similar_trials,cross_encoder):
         
     # Get top 5 trials with highest scores
     matched_trials = matched_trials.sort_values(by='generic_name_score', ascending=False).head(5)
-    
 
     if matched_trials.empty:
         return ''
@@ -69,9 +75,9 @@ def match_FDA_approval_to_trials(approval_dict, similar_trials,cross_encoder):
         return ''
     
     # Get the trial with the smallest non-negative days_diff
-    matched_trials_applicant = matched_trials.loc[matched_trials['days_diff'].idxmin(), 'nctid']
-    
-    return matched_trials_applicant
+    matched_nctid = matched_trials.loc[matched_trials['days_diff'].idxmin(), 'nctid']
+
+    return matched_nctid
 
 
 # Days a Phase 3 trial is allowed, after primary completion, for a first-ever Orange Book entry
@@ -135,8 +141,9 @@ def match_FDA_approvals_main(save_path,merged_all_pd_path,cross_encoder,dev=Fals
     # read the FDA approvals
     FDA_path = save_path.replace('clinical_trial_linkage/trial_linkages','FDA/FDA_new/products.txt')
     orange_book = pd.read_csv(FDA_path, sep='~',parse_dates=['Approval_Date'])
-    # convert 'Approved Prior to Jan 1, 1982' to Jan 1, 1982
-    orange_book['Approval_Date'] = orange_book['Approval_Date'].replace('Approved Prior to Jan 1, 1982', '1982-01-01')
+    # convert 'Approved Prior to Jan 1, 1982' to Jan 1, 1982, in the 'Mon D, YYYY' format of the
+    # other dates: pandas >= 2 parses a column with one inferred format and fails on '1982-01-01'
+    orange_book['Approval_Date'] = orange_book['Approval_Date'].replace('Approved Prior to Jan 1, 1982', 'Jan 1, 1982')
     orange_book['Approval_Date'] = pd.to_datetime(orange_book['Approval_Date'])
     orange_book['Approval_Date'] = orange_book['Approval_Date'].dt.strftime('%Y-%m-%d')
     # extract only the following columns Ingredient, Trade_Name, Applicant and Approval_Date
@@ -145,13 +152,11 @@ def match_FDA_approvals_main(save_path,merged_all_pd_path,cross_encoder,dev=Fals
     orange_book = orange_book.drop_duplicates()
     orange_book.reset_index(drop=True, inplace=True)
     print(f'Number of unique FDA approvals: {orange_book.shape[0]}')
-    
-    #  read trial info 
+
+    #  read trial info
     trial_info_path = save_path.replace('trial_linkages','trial_info.json')
     with open(trial_info_path, 'r') as f:
         trial_info = json.load(f)
-        f.close()
-    trial_info[list(trial_info.keys())[0]]
 
     #extract phase 3 and phase 2/ phase 3 trials with drug intervention type
     phase_3_trials = {}
@@ -162,7 +167,7 @@ def match_FDA_approvals_main(save_path,merged_all_pd_path,cross_encoder,dev=Fals
     
     print(len(phase_3_trials))
     # expand the nested dictionary to a flat dictionary
-    phase_3_trials_flat = {}    
+    phase_3_trials_flat = {}
     for study in phase_3_trials:
         phase_3_trials_flat[study] = {}
         for key in phase_3_trials[study]:
@@ -170,8 +175,8 @@ def match_FDA_approvals_main(save_path,merged_all_pd_path,cross_encoder,dev=Fals
                 for k in phase_3_trials[study][key]:
                     phase_3_trials_flat[study][k] = phase_3_trials[study][key][k]
             else:
-                phase_3_trials_flat[study][key] = phase_3_trials[study][key]  
-                
+                phase_3_trials_flat[study][key] = phase_3_trials[study][key]
+
     # convert phase_3_trials to a dataframe
     phase_3_trials_df = pd.DataFrame.from_dict(phase_3_trials_flat, orient='index')
     #rename the index to nctid
@@ -180,17 +185,14 @@ def match_FDA_approvals_main(save_path,merged_all_pd_path,cross_encoder,dev=Fals
 
     print(phase_3_trials_df.columns)
     phase_3_trials_df['generic_name'] = phase_3_trials_df['generic_name'].apply(lambda x: list(OrderedDict.fromkeys(x)))
-            
-             
-                
+
     phase_3_fda_matched = {}
 
     for i in tqdm(range(orange_book.shape[0])):
         approval_dict = orange_book.loc[i]
         similar_trials = get_sub_search_group_FDA_approval(approval_dict, phase_3_trials_df)
         matched_trial = match_FDA_approval_to_trials(approval_dict, similar_trials,cross_encoder)
-        # print(matched_trial)
-        # print(matched_trial)
+        # a later approval matched to the same trial overwrites the earlier one
         if matched_trial != '':
             phase_3_fda_matched[matched_trial] = {}
             phase_3_fda_matched[matched_trial]['Approval_Date'] = approval_dict['Approval_Date']
@@ -209,18 +211,15 @@ def match_FDA_approvals_main(save_path,merged_all_pd_path,cross_encoder,dev=Fals
             print('Development break after 20 iterations')
             break
     print(f'Number of matched trials: {len(phase_3_fda_matched)}')
-    
-    
+
     # convert to dataframe
     phase_3_fda_matched_df = pd.DataFrame.from_dict(phase_3_fda_matched, orient='index')
     phase_3_fda_matched_df.reset_index(inplace=True)
     phase_3_fda_matched_df.rename(columns={'index':'nctid'},inplace=True)
     phase_3_fda_matched_df.to_csv(os.path.join(save_path, 'phase_3_fda_matched.csv'), index=False)
-    
-    
+
     print('Finished matching FDA approvals to trials')
 
-    
     # read the merged_all_pd
     merged_all_pd = pd.read_csv(merged_all_pd_path)
     
@@ -265,18 +264,15 @@ def match_FDA_approvals_main(save_path,merged_all_pd_path,cross_encoder,dev=Fals
           f'flagged approval_evidence_censored (their labels are unchanged); '
           f'{n_unknown} trials have no completion date and are not flagged')
 
-    # merge_all_save_path = merged_all_pd_path.split('.csv')[0] + '_FDA_updated.csv'
     merge_all_save_path = os.path.join(save_path, 'outcome_labels','Merged_all_trial_linkage_outcome_df__FDA_updated.csv' )
     merged_all_pd.to_csv(merge_all_save_path, index=False)
-    
-    print('Finished updating merged_all_pd with FDA approvals')
-    
-if __name__ == '__main__':
-    from sentence_transformers import CrossEncoder
 
+    print('Finished updating merged_all_pd with FDA approvals')
+
+
+def build_parser():
     parser = argparse.ArgumentParser()
     parser.add_argument('--save_path', type=str, default='', help='path to save the data')
-    # parser.add_argument('--trial_linkage_path', type=str, default = None, help='Path to save the matched trials results (provide the path where the trial linkages results are saved)')
     parser.add_argument('--dev', action='store_true', help='Development mode')
     parser.add_argument('--approval_lag_allowance_days', type=int,
                         default=DEFAULT_APPROVAL_LAG_ALLOWANCE_DAYS,
@@ -284,20 +280,20 @@ if __name__ == '__main__':
                              'Book entry could plausibly appear. Trials completing within this '
                              'many days of the snapshot horizon are flagged '
                              'approval_evidence_censored. Flag only; no label changes.')
-    args = parser.parse_args()
-    
+    return parser
+
+
+if __name__ == '__main__':
+    from sentence_transformers import CrossEncoder
+
+    args = build_parser().parse_args()
+
     trial_linkage_path = os.path.join(args.save_path, 'clinical_trial_linkage/trial_linkages')
-    
-    save_path = trial_linkage_path # Path to save the matched trials results (provide the path where the trial linkages results are saved)
-    if save_path is None:
-        raise ValueError('Please provide the path to save the matched trials results (provide the path where the trial linkages results are saved)')
+    save_path = trial_linkage_path # the matched trials are saved next to the trial linkages
     merged_all_pd_path = os.path.join(save_path, 'outcome_labels','Merged_(ALL)_trial_linkage_outcome_df.csv')
     device = 'cuda'
     cross_encoder = CrossEncoder(model_name='cross-encoder/ms-marco-MiniLM-L-12-v2', device=device)
 
-    
     print(f'Matching FDA approvals to trials and updating the merged_all_pd at {merged_all_pd_path}')
     match_FDA_approvals_main(save_path,merged_all_pd_path,cross_encoder,dev=args.dev,
                              approval_lag_allowance_days=args.approval_lag_allowance_days)
-    
-# 4

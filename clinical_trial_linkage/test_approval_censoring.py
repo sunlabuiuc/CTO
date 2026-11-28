@@ -11,7 +11,6 @@ import os
 import sys
 
 import pandas as pd
-import pytest
 
 # Importable when pytest is run from the repository root, not only from this folder.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

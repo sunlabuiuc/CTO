@@ -2,70 +2,82 @@
 
 ![trial_linkage_algorithm.png](trial_linkage_algorithm.png)
 
+Every script takes `--save_path`, the root data folder, and reads and writes fixed paths under it
+(`pipeline.sh` at the repository root runs them in order):
+
+```
+<save_path>/
+  FDA/FDA_new/products.txt                        Orange Book
+  drug_bank/                                      NDC directory, DrugBank dump, drug_mapping.json
+  clinical_trial_linkage/trial_info.json          step 1
+  clinical_trial_linkage/trial_embeddings/        step 2, one <nct_id>.pkl per trial
+  clinical_trial_linkage/trial_linkages/          step 3, one folder per target phase
+  clinical_trial_linkage/trial_linkages/outcome_labels/   steps 4 and 5
+```
+
 ## Prerequisites
 
-- Download the [FDA orange book](https://www.fda.gov/media/76860/download?attachment) and save it to ./FDA_approvals/.  Currently, we provide the downloaded version as of 2024-04, which was used to create our dataset. Refer [https://www.fda.gov/drugs/drug-approvals-and-databases/orange-book-data-files](https://www.fda.gov/drugs/drug-approvals-and-databases/orange-book-data-files) for additional details on the FDA orange book.
-- Download the trial dataset from CTTI <path>. If it has already been downloaded, provide the path to the data in the scripts.
-- Download the National Drug Code Directory [/drug/ndc](https://open.fda.gov/data/downloads/)
-- Download the DrugBank full database for researchers: https://go.drugbank.com/releases/latest
-- We have provided the drug mapping dictionary to map the drug names to their generic names at drug_mapping.json. Additionally, to reproduce the mapping dictionary and extract from the updated drug bank database, run the following:
-```jsx
+- The CTTI (AACT) pipe-delimited export; `download_ctti.py` at the repository root fetches it. Its folder is `--data_path` below.
+- The FDA Orange Book and the openFDA [NDC directory](https://open.fda.gov/data/downloads/): `python download_data.py --save_path $SAVE_PATH` downloads both. The 2024-04 Orange Book used for the released dataset is in `FDA_approvals/EOBZIP_2024_04/`; copy its `products.txt` to `<save_path>/FDA/FDA_new/` to reproduce it. See the [Orange Book data files](https://www.fda.gov/drugs/drug-approvals-and-databases/orange-book-data-files) for details.
+- The drug name mapping `drug_mapping.json` provided here; copy it to `<save_path>/drug_bank/`. To rebuild it, save the [DrugBank](https://go.drugbank.com/releases/latest) full database (account needed) as `<save_path>/drug_bank/drugbank_all_full_database.xml.zip` and run:
 
-python process_drugbank.py
-python create_drug_mapping.py
+```bash
+python process_drugbank.py --save_path $SAVE_PATH
+python create_drug_mapping.py --save_path $SAVE_PATH
 ```
 
-## 1. Extract trial info and save trial embeddings
+## 1. Extract trial info
 
-First, we extract trial features from the CTTI dataset. Provide the <data_path> for downloaded CTTI data in the command below:
-
-```jsx
-cd clinical_trial_linkage
-python extract_trial_info.py --data_path < Path to data files folder from CTTI >
+```bash
+python extract_trial_info.py --data_path $DATA_PATH --save_path $SAVE_PATH
 ```
 
-Run the following command to extract and save the embeddings for the trial features using PubMedBERT. Make sure to provide the path to save the embeddings. Feel free to make changes to num_workers and gpu_ids as necessary.
+## 2. Embed the trials (GPU)
 
-```jsx
-python get_embedding_for_trial_linkage.py --root_folder < Path to save the embeddings > --num_workers 2 --gpu_ids 0,1
+PubMedBERT embeddings of each trial's conditions, interventions, title, sponsor, summary and eligibility.
+
+```bash
+python get_embedding_for_trial_linkage.py --save_path $SAVE_PATH --num_workers 2 --gpu_ids 0,1
 ```
 
-## 2. Linking of clinical trials across phases
+## 3. Link trials across phases (GPU)
 
-Based on the extracted embeddings, we link the trials across different phases, as shown in the above figure. Run the following command to link the trials across phases. Provide the root_folder path to save the extracted linkages and embedding_path with the saved embeddings. Since we link from the latter phase to the initial phases, provide the starting later phase to target_phase. Also, we need only to consider the following phases to create the trial linkage: ['Phase 2', 'Phase 2/Phase 3', 'Phase 3', 'Phase 4']
+Each trial of the target phase is linked back to its most similar trials of the preceding phases (embedding similarity, reranked with a cross-encoder). Run it for each target phase, using the lowercase phase labels of `trial_info.json` (the default `--target_phase` matches no trial):
 
-```jsx
-# Phase 4
-python create_trial_linkage.py --root_folder < Folder to save the created linkages > --target_phase 'Phase 4' --embedding_path < Folder containing the embeddings saved for the trials > --num_workers 2 --gpu_ids 0,1
-
-# Phase 3
-python create_trial_linkage.py --root_folder < Folder to save the created linkages > --target_phase 'Phase 3' --embedding_path < Folder containing the embeddings saved for the trials > --num_workers 2 --gpu_ids 0,1
-
-# Phase 2/Phase 3
-python create_trial_linkage.py --root_folder < Folder to save the created linkages > --target_phase 'Phase 2/Phase 3' --embedding_path < Folder containing the embeddings saved for the trials > --num_workers 2 --gpu_ids 0,1
-
-# Phase 2
-python create_trial_linkage.py --root_folder < Folder to save the created linkages > --target_phase 'Phase 2' --embedding_path < Folder containing the embeddings saved for the trials > --num_workers 2 --gpu_ids 0,1
+```bash
+for phase in phase4 phase3 phase2/phase3 phase2; do
+    python create_trial_linkage.py --save_path $SAVE_PATH --target_phase $phase --num_workers 1 --gpu_ids 0
+done
 ```
 
-## 3. Extract outcome labels
+## 4. Extract outcome labels
 
-Run the following command to extract clinical trial outcome weak labels from clinical trial linkages. Provide the path with saved trial linkages.
-
-```jsx
-python extract_outcome_from_trial_linkage.py --trial_linkage_path <Path to the trial linkage folder containing the JSON files of the trial linkage>
+```bash
+python extract_outcome_from_trial_linkage.py --save_path $SAVE_PATH --as_of_date 2024-04-30
 ```
 
-## 4. FDA approval matching
+`--as_of_date` defaults to today; pass it for a reproducible release, it is recorded in the output. `--censoring_window per_phase` replaces the six-month window with the per-phase medians and must be paired with `labeling/lfs.py --lf_polarity abstain`. Writes `outcome_labels/Merged_(ALL)_trial_linkage_outcome_df.csv`.
 
-Run the following command to match the FDA approvals from the orange book to phase 3 trials and update the outcome labels for phase 3 trials.
+## 5. FDA approval matching (GPU)
 
-```jsx
-python match_fda_approvals.py --trial_linkage_path <Path to save the matched trials results (provide the path where the trial linkages results are saved)> 
+Matches Orange Book approvals to Phase 3 and Phase 2/Phase 3 trials and relabels the matched trials as successes.
+
+```bash
+python match_fda_approvals.py --save_path $SAVE_PATH
 ```
 
-The final outcome labels from the clinical trial linkages and matching FDA approvals will be saved at 
+The final labels are written to `<save_path>/clinical_trial_linkage/trial_linkages/outcome_labels/Merged_all_trial_linkage_outcome_df__FDA_updated.csv`. Its `approval_evidence_censored` column flags trials that completed within `--approval_lag_allowance_days` (default 534) of the Orange Book snapshot, for which no approval could have appeared yet; it changes no label.
 
-```jsx
-<trial_linkage_path>/outcome_labels/Merged_(ALL)_trial_linkage_outcome_df.csv
+## Evaluation against TOP
+
+```bash
+python evaluate_top.py --trial_outcome_path $SAVE_PATH/clinical_trial_linkage/trial_linkages --top_data_path <TOP data folder>
+```
+
+It reads `outcome_labels/Merged_(ALL)_trial_linkage_outcome_df_FDA_updated.csv` (the name of the released label file) and writes the metrics to `./results/`.
+
+## Tests
+
+```bash
+pytest clinical_trial_linkage
 ```

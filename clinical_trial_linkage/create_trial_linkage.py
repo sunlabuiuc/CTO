@@ -1,208 +1,155 @@
-import json
-import glob
-from logging import root
-from networkx import intersection
-from tqdm import tqdm
-import os
-import pandas as pd
-from multiprocessing import Process, set_start_method, get_context, Queue, Manager
-from sentence_transformers import SentenceTransformer, util, models, CrossEncoder
-from trial_linkage_utils import create_passage, create_connected_phase_dict,get_top_k_ancestors, get_sub_search_group
-import pickle
-import torch
-from datetime import datetime
-from collections import OrderedDict
-import argparse
+"""Step 3 of the linkage pipeline: for every trial of --target_phase, find its likely ancestor trials
+in the preceding phases and save them to
+<save_path>/clinical_trial_linkage/trial_linkages/<target_phase with / as _>/<nct_id>.json.
 
+Candidates share an intervention type and a generic drug name with the target and completed before
+it started; they are ranked by weighted embedding similarity and reranked with a cross-encoder (see
+trial_linkage_utils.get_top_k_ancestors). Needs trial_info.json and the embeddings from steps 1-2,
+and one GPU per worker.
+"""
+import argparse
+import json
+import os
+import pickle
+from multiprocessing import Manager, Process, Queue, get_context, set_start_method
+
+from tqdm import tqdm
+
+from trial_linkage_utils import (EMBEDDING_DIM, create_connected_phase_dict, create_passage,
+                                 get_sub_search_group, get_top_k_ancestors, group_trials_by_phase,
+                                 stack_info_embeddings)
+
+# The phases each target phase is linked back to.
+PHASE_CONNECT = {
+    'phase4': ['phase3','phase2/phase3'],
+    'phase3': ['phase2','phase1/phase2'],
+    'phase2/phase3': ['phase1', 'early_phase1'],
+    'phase2': ['phase1', 'early_phase1'],
+}
+
+# Fields compared between trials and their weights. Eligibility embeddings are saved by step 2
+# but not used.
+INFO_LIST = ['condition_passage', 'intervention_passage','official_title','lead_sponsor','brief_summary']
+INFO_WEIGHTS = {'condition_passage': 2, 'intervention_passage': 2, 'official_title': 1, 'lead_sponsor': 1, 'brief_summary': 0.5}
+
+CROSS_ENCODER_MODEL = 'cross-encoder/ms-marco-MiniLM-L-12-v2'
+TOP_K = 5
 
 
 def get_trial_linkage(root_folder,embedding_path,target_phase,info_list, info_wei_list,gpu_ids,task_queue,progress_dict,dev= False):
-    set_start_method('spawn', force=True)
-    
-    # if target_phase == 'Phase 1/Phase 2':
-    #     save_target_phase = 'Phase 1_Phase 2'
-    # elif target_phase == 'Phase 2/Phase 3':
-    #     save_target_phase = 'Phase 2_Phase 3'
-    # else:
-    #     save_target_phase = target_phase
-    if '/' in target_phase:
-        save_target_phase = target_phase.replace('/','_')
-    else:
-        save_target_phase = target_phase
-    
-    
+    """Worker: link the trials taken from task_queue until it is empty."""
+    import torch
+    from sentence_transformers import CrossEncoder
+
+    save_target_phase = target_phase.replace('/','_')
+
+    # worker n (Process-n) uses gpu_ids[(n - 1) % len(gpu_ids)]
     process_id = int(get_context().current_process().name.split('-')[-1]) - 1
     device_id = gpu_ids[process_id % len(gpu_ids)]
     device = f'cuda:{device_id}'
 
-    if not os.path.exists(root_folder):
-        os.makedirs(root_folder)
-        
-    if not os.path.exists(os.path.join(root_folder,save_target_phase)):
-        os.makedirs(os.path.join(root_folder,save_target_phase))
-    
+    # exist_ok: several workers create the same folder at start-up
+    os.makedirs(os.path.join(root_folder,save_target_phase), exist_ok=True)
 
-    cross_encoder = CrossEncoder(model_name='cross-encoder/ms-marco-MiniLM-L-12-v2', device=device)
+    cross_encoder = CrossEncoder(model_name=CROSS_ENCODER_MODEL, device=device)
 
     trial_info_path = embedding_path.replace('trial_embeddings','trial_info.json')
     with open(trial_info_path, 'r') as f:
         trial_info = json.load(f)
 
-    # 1) Separate the trials into groups based on phase and map the intervention names to generic names
+    # 1) Separate the trials into groups based on phase
+    phase_trials = group_trials_by_phase(trial_info)
 
-    # group_list = ['Early Phase 1','Phase 1','Phase 1/Phase 2','Phase 2','Phase 2/Phase 3','Phase 3','Phase 4']
-    group_list = ['early_phase1', 'phase1', 'phase1/phase2', 'phase2', 'phase2/phase3', 'phase3', 'phase4']
-
-    #separate trials by phase
-    phase_trials = {}
-    for phase in group_list:
-        phase_trials[phase] = {}
-        for study in trial_info:
-            if trial_info[study]['phase'] == phase:
-                phase_trials[phase][study] = trial_info[study]
-                
     # print the count of trials in each phase
     for phase in phase_trials:
         print(phase, len(phase_trials[phase]))
-    
-    
-    # 2) Create a passage for each trial for intervention and conditions in the phase considering following:
-    phase_trials = create_passage(phase_trials)
-    
-    
-    # Dictionary of connected phases
-    # phase_connect = {
-    #     'Phase 4': ['Phase 3','Phase 2/Phase 3'],
-    #     'Phase 3': ['Phase 2','Phase 1/Phase 2'],
-    #     'Phase 2/Phase 3': ['Phase 1', 'Early Phase 1'],
-    #     'Phase 2': ['Phase 1', 'Early Phase 1'],
-        
-    # }
-    
-    phase_connect = {
-        'phase4': ['phase3','phase2/phase3'],
-        'phase3': ['phase2','phase1/phase2'],
-        'phase2/phase3': ['phase1', 'early_phase1'],
-        'phase2': ['phase1', 'early_phase1'],
-        
-    }
-    
-    ## create search space based on the relation between phases
-    connected_phase_search_space = create_connected_phase_dict(phase_trials, phase_connect)  
-    
-    # read all the embeddings for the trials in connected_phase_search_space[target_phase]
-    embeddings_dict = {} 
-    for sub_study in connected_phase_search_space[target_phase]:
-        # for sub_study in connected_phase_search_space[target_phase][ph]:
-            if dev and not os.path.exists(os.path.join(embedding_path,sub_study + '.pkl')):
-                # append empty tensor
-                embeddings_dict[sub_study] = {f'{info}_embedding': torch.zeros(1,768) for info in info_list}
-                continue
-            with open(os.path.join(embedding_path,sub_study + '.pkl'), 'rb') as f:
-                embeddings_dict[sub_study] = pickle.load(f)
-    
-    # combine the embeddings
-    combined_embeddings = {}
-    for sub_study in embeddings_dict:
-        sub_study_embedding_list = []
-        sub_study_embedding = embeddings_dict[sub_study]
-        for info in info_list:
-            if sub_study_embedding[f'{info}_embedding'].shape[0] == 0:
-                sub_study_embedding_list.append(torch.zeros(1,768))
-            else:
-                sub_study_embedding_list.append(sub_study_embedding[f'{info}_embedding'].squeeze().unsqueeze(0))
-        combined_embeddings[sub_study] = torch.cat(sub_study_embedding_list, dim=0)
 
+    # 2) Create the intervention and condition passages of each trial
+    phase_trials = create_passage(phase_trials)
+
+    ## create search space based on the relation between phases
+    connected_phase_search_space = create_connected_phase_dict(phase_trials, PHASE_CONNECT)
+
+    # read the embeddings of the trials in connected_phase_search_space[target_phase]
+    combined_embeddings = {}
+    for sub_study in connected_phase_search_space[target_phase]:
+        embedding_file = os.path.join(embedding_path,sub_study + '.pkl')
+        if dev and not os.path.exists(embedding_file):
+            # in dev mode, a trial without saved embeddings gets zeros
+            sub_study_embedding = {f'{info}_embedding': torch.zeros(1,EMBEDDING_DIM) for info in info_list}
+        else:
+            with open(embedding_file, 'rb') as f:
+                sub_study_embedding = pickle.load(f)
+        combined_embeddings[sub_study] = stack_info_embeddings(sub_study_embedding, info_list)
 
     # 3) Extract possible ancestors for trials in target phase in the connected search space
     print(f'Extracting trial linkage for trials in {target_phase}')
-    
-    
+
     num = 0
-    run_flag = True
-    while not task_queue.empty() and run_flag:
+    while not task_queue.empty():
         study = task_queue.get()
-    
-        if os.path.exists(os.path.join(root_folder, save_target_phase, f'{study}.json')) and dev :
+        linkage_file = os.path.join(root_folder, save_target_phase, f'{study}.json')
+
+        if os.path.exists(linkage_file) and dev:
             progress_dict[study] = 'done'
             continue
-        
-        possible_ancestors = {}
+
         target_trial_dict = phase_trials[target_phase][study]
-        
+
         sub_search_group = get_sub_search_group(target_trial_dict, connected_phase_search_space[target_phase])
         if len(sub_search_group) == 0:
             print(f'No search group found for {study}')
             progress_dict[study] = 'done'
             continue
         top_k_ancestors = get_top_k_ancestors(target_trial_dict,
-                                                study, 
+                                                study,
                                                 sub_search_group,
                                                 embedding_path,
                                                 combined_embeddings,
                                                 info_list,
                                                 info_wei_list,
                                                 cross_encoder,
-                                                device, 
-                                                top_k=5)
-        possible_ancestors[study] = top_k_ancestors
-        
+                                                device,
+                                                top_k=TOP_K)
+
         # save the possible ancestors
-        with open(os.path.join(root_folder,save_target_phase,study + '.json'), 'w') as f:
-            json.dump(possible_ancestors,f)
+        with open(linkage_file, 'w') as f:
+            json.dump({study: top_k_ancestors},f)
         num+=1
         progress_dict[study] = 'done'
         if dev and num >= 10:
-            run_flag = False
             break
-            
 
 
-def main():
+def build_parser():
     parser = argparse.ArgumentParser()
-    # parser.add_argument('--root_folder', type=str, default = None, help='Path to save the linkages')
-    
     parser.add_argument('--save_path', type=str, default='', help='path to save the data')
-    parser.add_argument('--target_phase', type=str, default = 'Phase 2/Phase 3', help='Phase to create linkage with the previous phases. select from ["Phase 2", "Phase 2/Phase 3", "Phase 3", "Phase 4"]')
-    # parser.add_argument('--embedding_path', type=str, default = None, help='Path to the embeddings folder')
+    parser.add_argument('--target_phase', type=str, default = 'Phase 2/Phase 3', help='Phase to create linkage with the previous phases. select from ["phase2", "phase2/phase3", "phase3", "phase4"]')
     parser.add_argument('--num_workers', type=int, default=2, help='Number of workers')
     parser.add_argument('--gpu_ids', type=str, default= '0,1', help='List of gpu ids to use')
     parser.add_argument('--dev', action='store_true', help='Run in development mode')
-    args = parser.parse_args()
-    
+    return parser
+
+
+def main():
+    args = build_parser().parse_args()
+
     set_start_method('spawn', force=True)
-    # root_folder = args.root_folder  # < Folder to save the created linkages >
-    root_folder = os.path.join(args.save_path,'clinical_trial_linkage/trial_linkages')
-    target_phase = args.target_phase # Phase to create linkage with the previous phases. select from ['Phase 2', 'Phase 2/Phase 3', 'Phase 3', 'Phase 4']
-    # embedding_path = args.embedding_path # < Folder containing the embeddings saved for the trials >
-    embedding_path = os.path.join(args.save_path,'clinical_trial_linkage/trial_embeddings')
-    num_workers = args.num_workers # number of workers
-    gpu_ids = args.gpu_ids.split(',') # list of gpu ids to use
-    
-    
-    # features to use for linking 
-    # if target_phase == 'phase4':
-    #     info_list = [ 'official_title','intervention_passage','brief_summary','eligibility','condition_passage','lead_sponsor']
-    #     info_wei_list = {'official_title': 1,'intervention_passage': 1,'brief_summary':1,'eligibility':1,'condition_passage':1,'lead_sponsor':1}
-    # else:
-    #     info_list = [ 'official_title','intervention_passage','brief_summary','eligibility','condition_passage']
-    #     info_wei_list = {'official_title': 1,'intervention_passage': 1,'brief_summary':1,'eligibility':1,'condition_passage':1}
-    
-    info_list = [ 'condition_passage', 'intervention_passage','official_title','lead_sponsor','brief_summary']#,'eligibility']
-    info_wei_list = {'condition_passage': 2, 'intervention_passage': 2, 'official_title': 1, 'lead_sponsor': 1, 'brief_summary': 0.5}
-    
+    root_folder = os.path.join(args.save_path,'clinical_trial_linkage/trial_linkages')  # where the linkages are saved
+    target_phase = args.target_phase
+    embedding_path = os.path.join(args.save_path,'clinical_trial_linkage/trial_embeddings')  # embeddings from step 2
+    num_workers = args.num_workers
+    gpu_ids = args.gpu_ids.split(',')
+
+    info_list = INFO_LIST
+    info_wei_list = INFO_WEIGHTS
+
     print(f'Creating linkage for {target_phase}')
     print(f'Using features: {info_list}')
     print(f'Using feature weights: {info_wei_list}')
-    
-    
-    
-    if root_folder is None:
-        raise ValueError('Please provide a folder to save the linkages at root_folder')
+
     if not os.path.exists(root_folder):
         os.makedirs(root_folder)
-    if embedding_path is None:
-        raise ValueError('Please provide the folder containing the embeddings at embedding_path')
     trial_info_path = embedding_path.replace('trial_embeddings','trial_info.json')
     with open(trial_info_path, 'r') as f:
         trial_info = json.load(f)
@@ -227,14 +174,12 @@ def main():
             done_count = list(progress_dict.values()).count('done')
             pbar.n = done_count
             pbar.refresh()
-        
+
     for p in processes:
         p.join()
 
     print("All Done!")
 
+
 if __name__ == '__main__':
     main()
-
-
-#2

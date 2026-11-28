@@ -1,15 +1,24 @@
-import json
-import glob
-from tqdm import tqdm
-import os
-import pandas as pd
-from datetime import datetime
-import matplotlib.pyplot as plt
-import numpy as np
-import pickle
-import glob
+"""Step 4 of the linkage pipeline: turn the trial linkages into weak outcome labels.
+
+A trial linked to a next-phase trial with a positive cross-encoder score is a 'Success'. A trial
+with only non-positive links is 'Not sure' and one with no link a 'Failure', or 'Recent trial' for
+either if it completed too recently to judge (see link_outcome). Reads trial_info.json and the linkage folders
+written by create_trial_linkage.py and writes, to <trial_linkage_path>/outcome_labels/, the index
+maps, adjacency and edge-value matrices, one label CSV per phase group, the merged Phase 1 / Early
+Phase 1 labels and Merged_(ALL)_trial_linkage_outcome_df.csv.
+"""
 import argparse
-import time
+import glob
+import json
+import os
+import pickle
+from datetime import datetime
+
+# numpy is also needed by the eval() of the 'connected next phase' cells below, which numpy 2
+# writes as np.float64(...).
+import numpy as np
+import pandas as pd
+from tqdm import tqdm
 
 # How long a trial is given to register a linked next-phase trial before the absence of a link is
 # read as failure ("Recent trial" inside the window, "Failure" / "Not sure" after it).
@@ -61,33 +70,22 @@ def get_trial_linkage_weak_outcome_labels(save_path, trial_linkage_path, as_of_d
                                           censoring_window='legacy'):
     if not os.path.exists(save_path):
         os.makedirs(save_path)
-    
-    # phase_connect = {
-    # 'Phase 4': ['Phase 3','Phase 2/Phase 3'],
-    # 'Phase 3': ['Phase 2','Phase 1/Phase 2'],
-    # 'Phase 2/Phase 3': ['Early Phase 1','Phase 1', ],
-    # 'Phase 2': ['Phase 1', 'Early Phase 1'],
-    # }
-    
+
+    # The phases each target phase is linked back to. The order of the two Phase 1 lists differs on
+    # purpose: it names the two Phase 1 label files, which must not overwrite each other.
     phase_connect = {
         'phase4': ['phase3','phase2/phase3'],
         'phase3': ['phase2','phase1/phase2'],
         'phase2/phase3': ['phase1', 'early_phase1'],
         'phase2': ['early_phase1','phase1'],
-        
     }
-    
 
     # read trial info from json
     trial_info_path = trial_linkage_path.replace('trial_linkages','trial_info.json')
     with open(trial_info_path, 'r') as f:
         trial_info = json.load(f)
-        f.close()
-    
 
-
-    # Separate the trials into groups based on phase and map the intervention names to generic names
-    # group_list = ['Early Phase 1','Phase 1','Phase 1/Phase 2','Phase 2','Phase 2/Phase 3','Phase 3','Phase 4']
+    # Separate the trials into groups based on phase
     group_list = ['early_phase1', 'phase1', 'phase1/phase2', 'phase2', 'phase2/phase3', 'phase3', 'phase4']
 
     #separate trials by phase
@@ -101,8 +99,7 @@ def get_trial_linkage_weak_outcome_labels(save_path, trial_linkage_path, as_of_d
     # print the count of trials in each phase
     for phase in phase_trials:
         print(phase, len(phase_trials[phase]))
-        
-    
+
     # create trial to index and index to trial mapping
     trial_to_index_map = {}
     index_to_trial_map = {}
@@ -132,14 +129,10 @@ def get_trial_linkage_weak_outcome_labels(save_path, trial_linkage_path, as_of_d
     #save the trial to index mapping
     with open(f'{save_path}/trial_to_index_map.json', 'w') as f:
         json.dump(trial_to_index_map, f)
-        f.close()
 
     #save the index to trial mapping
     with open(f'{save_path}/index_to_trial_map.json', 'w') as f:
         json.dump(index_to_trial_map, f)
-        f.close()
-    
-
 
     for key in list(phase_connect.keys()):
         # create adjacency matrix and edge value matrix
@@ -149,27 +142,22 @@ def get_trial_linkage_weak_outcome_labels(save_path, trial_linkage_path, as_of_d
         assert adj_matrix.shape[0] == len(phase_trials[key])
         print(adj_matrix.shape[1], len([phase_trials[connect_phase] for connect_phase in phase_connect[key]])   )
         assert adj_matrix.shape[1] == sum([len(phase_trials[connect_phase]) for connect_phase in phase_connect[key]])
-        
-        
+
         phase = key
         key = key.replace('/', '_')
         print(f'Processing trial linkage of {key} ')
         path_to_trial_key = os.path.join(trial_linkage_path, key)
         list_of_phase_file = glob.glob(f'{path_to_trial_key}/*.json')
-        
 
-        
         print(f'Extracting adjacency matrix and edge values for {phase}')
         for file in tqdm(list_of_phase_file):
             with open(file, 'r') as f:
                 data = json.load(f)
-                f.close()
-        
+
             # get main key
             target_trial = list(data.keys())[0]
             Connected_trials_list = list(data[target_trial].keys())
-            
-            
+
             for connected_trial in Connected_trials_list:
                 adj_matrix[trial_to_index_map[phase][target_trial], trial_to_index_map[f'{phase} connected'][connected_trial]] = 1
                 edge_values[trial_to_index_map[phase][target_trial], trial_to_index_map[f'{phase} connected'][connected_trial]] = data[target_trial][connected_trial]['cross_encoder_scores']
@@ -177,21 +165,16 @@ def get_trial_linkage_weak_outcome_labels(save_path, trial_linkage_path, as_of_d
         #save the adjacency matrix and edge values as pickle
         with open(f'{save_path}/{key}_adj_matrix.pkl', 'wb') as f:
             pickle.dump(adj_matrix, f)
-            f.close()
-        
+
         with open(f'{save_path}/{key}_edge_values.pkl', 'wb') as f:
             pickle.dump(edge_values, f)
-            f.close()
-        
-        # extract the outcome labels for the trials in Phase 4 connected using adj_matrix_phase_4 and edge_values.
-        # Conditions:
-        # 1) If any edge value for the connected trial is greater than 0, then the outcome label for connected trial: Success
-        # 2) If all adjacent matrix values for the connected trial are 0, then the outcome label for connected trial: Failure
-        # 3) If any adjacent matrix value for the connected trial is 1, then the outcome label for connected trial: Not sure
 
-        phase_names = [ph for ph in phase_connect[phase]]
-        phase_names = ' '.join(phase_names)
-        phase_names = '('+phase_names.replace('/','_')+ ')'
+        # Label every trial of the connected phases (the columns of adj_matrix) with link_outcome:
+        # 1) any edge value above 0: Success
+        # 2) linked, but no edge value above 0: Not sure
+        # 3) not linked: Failure
+        # where 2) and 3) become Recent trial when the trial completed after the censoring cutoff.
+        phase_names = '(' + ' '.join(phase_connect[phase]).replace('/','_') + ')'
         
         print(f'Extracting outcome labels for {phase_names}')
         trial_linkage_outcome_labels = {}
@@ -217,7 +200,7 @@ def get_trial_linkage_weak_outcome_labels(save_path, trial_linkage_path, as_of_d
                 window=censoring_window)
             trial_linkage_outcome_labels[trial]['outcome'] = outcome
             windows_used.add((trial_info[trial]['phase'], window_label))
-                
+
             # get additional info (use connected phase)
             for ph in phase_connect[phase]:
                 if trial in phase_trials[ph]:
@@ -240,26 +223,22 @@ def get_trial_linkage_weak_outcome_labels(save_path, trial_linkage_path, as_of_d
                 for index in connected_target_index[0]:
                     temp_dict = {'trial':index_to_trial_map[phase][index],'cross_encoder_score':edge_values[index,i]}
                     trial_linkage_outcome_labels[trial]['weakly connected next phase'].append(temp_dict)
-                    
+
         print(f'  as-of date {current_date:%Y-%m-%d}, censoring windows used (phase, window): {sorted(windows_used)}')
         # convert the outcome labels to a dataframe
         outcome_df = pd.DataFrame.from_dict(trial_linkage_outcome_labels,orient='index').reset_index()
         print(f'Saving outcome labels for {phase_names} of size {outcome_df.shape}')
         outcome_df.rename(columns={'index':'nctid'},inplace=True)
         outcome_df.to_csv(os.path.join(save_path,f'{phase_names}_trial_linkage_outcome_df.csv'),index=False)
-        # break
-    
+
     print('Done extracting outcome labels for trial linkage.')
-    
-    #combine phase 1 and early phase 1 labels
+
+    # Phase 1 and Early Phase 1 trials are labeled twice, from Phase 2/Phase 3 (df1) and from
+    # Phase 2 (df2). Combine them: Success beats anything, Not sure beats Failure.
     print('Combining Phase 1 and Early Phase 1 labels')
-    # phase1_df1 = pd.read_csv(os.path.join(save_path,'(Phase 1 Early Phase 1)_trial_linkage_outcome_df.csv'))
-    # phase1_df2 = pd.read_csv(os.path.join(save_path,'(Early Phase 1 Phase 1)_trial_linkage_outcome_df.csv'))
-    
     phase1_df1 = pd.read_csv(os.path.join(save_path,'(phase1 early_phase1)_trial_linkage_outcome_df.csv'))
     phase1_df2 = pd.read_csv(os.path.join(save_path,'(early_phase1 phase1)_trial_linkage_outcome_df.csv'))
-    
-    
+
     merge_dict = {}
     nct_id_list = set(list(phase1_df1['nctid'].values) + list(phase1_df2['nctid'].values))
     print(f'Number of unique trials in Phase 1 and Early Phase 1: {len(nct_id_list)}')
@@ -275,7 +254,7 @@ def get_trial_linkage_weak_outcome_labels(save_path, trial_linkage_path, as_of_d
         for col in ('as_of_date', 'censoring_window'):
             assert trial_1_dict[col].iloc[0] == trial_2_dict[col].iloc[0], (trial, col)
             merge_dict[trial][col] = trial_1_dict[col].iloc[0]
-        
+
         if trial_1_dict['outcome'].iloc[0] == trial_2_dict['outcome'].iloc[0]:
             merge_dict[trial]['outcome'] = trial_1_dict['outcome'].iloc[0]
             merge_dict[trial]['connected next phase'] = eval(trial_1_dict['connected next phase'].iloc[0])+eval(trial_2_dict['connected next phase'].iloc[0])
@@ -285,17 +264,17 @@ def get_trial_linkage_weak_outcome_labels(save_path, trial_linkage_path, as_of_d
                 merge_dict[trial]['outcome'] = trial_1_dict['outcome'].iloc[0]
                 merge_dict[trial]['connected next phase'] = eval(trial_1_dict['connected next phase'].iloc[0])
                 merge_dict[trial]['weakly connected next phase'] = eval(trial_1_dict['weakly connected next phase'].iloc[0])
-                
+
             elif trial_2_dict['outcome'].iloc[0] == 'Success' and trial_1_dict['outcome'].iloc[0] != 'Success':
                 merge_dict[trial]['outcome'] = trial_2_dict['outcome'].iloc[0]
                 merge_dict[trial]['connected next phase'] = eval(trial_2_dict['connected next phase'].iloc[0])
                 merge_dict[trial]['weakly connected next phase'] = eval(trial_2_dict['weakly connected next phase'].iloc[0])
-                
+
             elif trial_1_dict['outcome'].iloc[0] == 'Not sure' and trial_2_dict['outcome'].iloc[0] == 'Failure':
                 merge_dict[trial]['outcome'] = trial_1_dict['outcome'].iloc[0]
                 merge_dict[trial]['connected next phase'] = eval(trial_1_dict['connected next phase'].iloc[0])
                 merge_dict[trial]['weakly connected next phase'] = eval(trial_1_dict['weakly connected next phase'].iloc[0])
-            
+
             elif trial_2_dict['outcome'].iloc[0] == 'Not sure' and trial_1_dict['outcome'].iloc[0] == 'Failure':
                 merge_dict[trial]['outcome'] = trial_2_dict['outcome'].iloc[0]
                 merge_dict[trial]['connected next phase'] = eval(trial_2_dict['connected next phase'].iloc[0])
@@ -306,42 +285,37 @@ def get_trial_linkage_weak_outcome_labels(save_path, trial_linkage_path, as_of_d
                 # so every disagreement is one of the pairs above. Anything else is a bug.
                 raise ValueError(f'unhandled outcome pair for {trial}: '
                                  f'{trial_1_dict["outcome"].iloc[0]!r} / {trial_2_dict["outcome"].iloc[0]!r}')
-                
+
     merge_df = pd.DataFrame.from_dict(merge_dict, orient='index').reset_index()
     print(f'Saving merged Phase 1 and Early Phase 1 labels of size {merge_df.shape}')
     merge_df.rename(columns={'index':'nctid'},inplace=True)
     merge_df.to_csv(os.path.join(save_path,'Merged_(Early Phase 1 Phase 1)_trial_linkage_outcome_df.csv'),index=False)
-    
+
     # delete the individual phase 1 and early phase 1 files
-    # os.remove(os.path.join(save_path,'(Phase 1 Early Phase 1)_trial_linkage_outcome_df.csv'))
-    # os.remove(os.path.join(save_path,'(Early Phase 1 Phase 1)_trial_linkage_outcome_df.csv'))
-    
     os.remove(os.path.join(save_path,'(phase1 early_phase1)_trial_linkage_outcome_df.csv'))
     os.remove(os.path.join(save_path,'(early_phase1 phase1)_trial_linkage_outcome_df.csv'))
     print('Done combining Phase 1 and Early Phase 1 labels')
-    
-    # combine all the phase labels
+
+    # combine all the phase labels (every CSV now in save_path)
     print('Combining all phase labels')
     outcome_file_paths = glob.glob(f'{save_path}/*.csv')
     print(outcome_file_paths)
     
     all_merge_df = pd.read_csv(outcome_file_paths[0])
     for file in outcome_file_paths[1:]:
-        print('Reading and merging file:',file) 
+        print('Reading and merging file:',file)
         df = pd.read_csv(file)
         all_merge_df = pd.concat([all_merge_df,df],axis=0)
-    
+
     print(f'Saving merged outcome labels of size {all_merge_df.shape}')
     all_merge_df.to_csv(os.path.join(save_path,'Merged_(ALL)_trial_linkage_outcome_df.csv'),index=False)
-    
-    print('Done combining all phase labels')
-    
-    
 
-if __name__ == '__main__':
+    print('Done combining all phase labels')
+
+
+def build_parser():
     parser = argparse.ArgumentParser()
     parser.add_argument('--save_path', type=str, default='', help='path to save the data')
-    # parser.add_argument('--trial_linkage_path', type=str, default=None, help='Path to the trial linkage folder containing the json files of the trial linkage')
     parser.add_argument('--as_of_date', type=str, default=None,
                         help='YYYY-MM-DD the labels are cut as of. Defaults to today, but pass it '
                              'explicitly for a reproducible release: it is recorded in the output.')
@@ -351,19 +325,17 @@ if __name__ == '__main__':
                              "released six calendar months. 'per_phase' uses the measured medians in "
                              "PER_PHASE_CENSORING_WINDOW_DAYS and must be paired with lfs.py "
                              "--lf_polarity abstain.")
-    args = parser.parse_args()
+    return parser
+
+
+if __name__ == '__main__':
+    args = build_parser().parse_args()
 
     as_of_date = datetime.strptime(args.as_of_date, '%Y-%m-%d') if args.as_of_date else None
 
-    ### Parameters
+    # the linkage folder written by create_trial_linkage.py
     trial_linkage_path = os.path.join(args.save_path, 'clinical_trial_linkage/trial_linkages')
-    # args.trial_linkage_path # Path to the trial linkage folder containing the json files of the trial linkage
-    if trial_linkage_path is None:
-        raise ValueError('Please provide the path to the trial linkage folder at trial_linkage_path')
     save_path = os.path.join(trial_linkage_path,'outcome_labels') # Path to save the extracted outcome labels, a outcome_labels path in the trial linkage folder
     print(f'Extracting outcome labels for trial linkage from {trial_linkage_path} to {save_path}')
     get_trial_linkage_weak_outcome_labels(save_path, trial_linkage_path, as_of_date=as_of_date,
                                           censoring_window=args.censoring_window)
-    
-
-# 3
