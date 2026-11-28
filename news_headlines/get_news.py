@@ -1,279 +1,160 @@
-# import os
-# import sys
-# from tqdm.auto import tqdm, trange
-# from datetime import datetime, timedelta
-# import time
-# import pandas as pd
-# import numpy as np
-# import json
-# import torch
-# import argparse
-# from transformers import pipeline
-# from sentence_transformers import SentenceTransformer, CrossEncoder
+"""News headlines labeling function.
 
-# # append GNews to path, append the path to the GNews folder, in this case, the GNews folder is in the directory of the script
-# sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), 'GNews/'))
-# from gnews import GNews
-# # quit()
-# #convert to datetime
-# def convert_to_datetime(date_str):
-#     """ Convert a date string to a datetime object.
-#         Only works for specific type returned by the API:
-#         I.e. Mon, 20 May 1996 07:00:00 GMT to %a, %d %b %Y %H:%M:%S %Z
+Modes:
+- get_news: search Google News (through SerpAPI) for "<nct_id> clinical trial" for each completed
+  phase 1-3 drug or biological trial in the CTTI dump, and save each raw SerpAPI response to
+  SAVE_NEWS_LOG_PATH/<nct_id>.json. Needs a SerpAPI key in the SERPAPI_API_KEY environment variable.
+- process_news: score every saved headline (title + snippet) with a sentiment model and write one row
+  per trial with the majority sentiment and its labeling-function vote to SAVE_STUDY_NEWS_PATH.
+"""
+import os
+import json
+import argparse
+from collections import Counter
 
-#         date_str: str, date string
+import pandas as pd
+from tqdm import tqdm
 
-#         Returns: datetime object or pd.NA
-#     """
-#     try:
-#         return datetime.strptime(date_str, '%a, %d %b %Y %H:%M:%S %Z')
-#     except:
-#         return pd.NA
-    
-# # weeks = 13*20
-# def get_date_at_month(start_date, month_to_add):
-#     """
-#     Get the date at month_to_add months after start_date
-
-#     start_date: tuple of (year, month, day)
-#     month_to_add: int
-
-#     Returns: tuple of (year, month, day), day is always 1, since we are interested in month
-#     """
-#     start_month_ = start_date[1] + month_to_add
-#     years = start_month_ // 12
-#     month = start_month_ % 12
-#     if month == 0:
-#         month = 12
-#         years -= 1
-#     return (start_date[0] + years, month, start_date[2])
-
-# def get_related_news(keyword, start_date, SAVE_NEWS_LOG_PATH, num_months=240, last_results=None):
-#     """
-#     Get news related to a keyword for num_months. Log the news to a json file.
-
-#     keyword: str, industry sponsor to search for
-#     start_date: tuple of (year, month, day)
-#     args.SAVE_NEWS_LOG_PATH: str, directory to save the news
-#     num_months: int, number of months to get news for from start_date
-
-#     Returns: dict, news for each month
-#     """
-#     google_news = GNews()
-#     if last_results is not None:
-#         all_results = last_results
-#     else:
-#         all_results = {}
-#     for i in range(num_months):
-#         start_time = get_date_at_month(start_date, i)
-#         end_time = get_date_at_month(start_date, i+1)
-#         google_news.start_date = start_time
-#         google_news.end_date = end_time
-#         if datetime(*start_time) > datetime.now():
-#             print(f'Start date {start_time} is in the future')
-#             break
-#         # print(f'Getting news for {keyword} from {start_time} to {end_time}')
-#         # print(google_news.start_date, google_news.end_date)
-#         # Get the news results
-#         results = google_news.get_news(keyword)
-#         # random sleep to avoid getting blocked, can be adjusted, but this works for me
-#         time.sleep(np.random.randint(1, 5)) # time.sleep(1)
-#         lens = len(results)
-#         print(f'Got {lens} news for {keyword} in {google_news.start_date} to {google_news.end_date}')
-#         all_results[str((start_time, end_time))] = results
-#         # print(all_results.keys())
-#         with open(SAVE_NEWS_LOG_PATH, "w") as f:
-#             json.dump(all_results, f)
-#         # dump the results
-#     # sorted_results= sorted(results, key=lambda x: datetime.strptime(x['published date'], "%a, %d %b %Y %H:%M:%S %Z"), reverse=True)
-#     return all_results
-
-# def get_top_sponsors(sponsors, studies):
-#     """
-#     Get the top 1000 most popular phase 3 industry sponsors
-    
-#     sponsors: pd.DataFrame, sponsors.txt
-#     studies: pd.DataFrame, studies.txt
-
-#     Returns: pd.DataFrame, top 1000 most popular phase 3 industry sponsors
-#     """
-#     # sponsors = pd.read_csv(args.CTTI_PATH + './CTTI/sponsors.txt', sep='|')
-#     # studies = pd.read_csv(args.CTTI_PATH + './CTTI/studies.txt', sep='|', low_memory=False)
-#     studies['study_first_submitted_date'] = pd.to_datetime(studies['study_first_submitted_date'])
-#     sponsors = pd.merge(sponsors, studies[['nct_id', 'phase', 'study_first_submitted_date']], on='nct_id', how='left')
-#     sponsors = sponsors[sponsors['agency_class']=='INDUSTRY']
-#     sponsors.dropna(inplace=True)
-#     sponsors = sponsors[sponsors['phase'].str.contains('Phase 3')]
-#     top_sponsors = sponsors['name'].value_counts().head(1000)
-#     # coverage_ = top_sponsors.sum() / sponsors['name'].value_counts().sum()
-#     # print(coverage_) # 0.8548555767913166
-#     combined = pd.merge(top_sponsors.reset_index(),
-#                         sponsors.groupby('name')['study_first_submitted_date'].min().reset_index(),
-#                         on='name', how='left')
-#     return combined
-
-# if __name__ == '__main__':
-#     parser = argparse.ArgumentParser()
-#     parser.add_argument('--mode', type=str, default='get_news', help='get_news, process_news, correspond_news_and_studies')
-#     parser.add_argument('--continue_from_prev_log', type=bool, default=False)
-#     parser.add_argument('--CTTI_PATH', type=str, default='./CITT/')
-#     parser.add_argument('--SENTIMENT_MODEL', type=str, default="yiyanghkust/finbert-tone")
-#     parser.add_argument('--SENTENCE_ENCODER', type=str, default="microsoft/BiomedNLP-BiomedBERT-base-uncased-abstract-fulltext")
-#     parser.add_argument('--SENTENCE_CROSSENCODER', type=str, default="cross-encoder/ms-marco-MiniLM-L-12-v2")
-#     parser.add_argument('--SAVE_NEWS_LOG_PATH', type=str, default='./news_logs/')
-#     parser.add_argument('--SAVE_NEWS_EMBEDDING_PATH', type=str, default='./news_title_embeddings.npy')
-#     parser.add_argument('--SAVE_STUDY_TITLE_EMBEDDING_PATH', type=str, default='./studies_title2_embeddings.npy')
-#     parser.add_argument('--SAVE_NEWS_PATH', type=str, default='./news.csv')
-#     parser.add_argument('--SAVE_STUDY_NEWS_PATH', type=str, default='./studies_with_news.csv')
-#     args = parser.parse_args()
-#     print(args)
-#     assert args.mode in ['get_news', 'process_news', 'correspond_news_and_studies']
-
-#     print(f'args.mode: {args.mode}')
-
-#     continue_from_prev_log = args.continue_from_prev_log
-#     sponsors = pd.read_csv(args.CTTI_PATH + 'sponsors.txt', sep='|')
-#     studies = pd.read_csv(args.CTTI_PATH + 'studies.txt', sep='|', low_memory=False)
-#     combined = get_top_sponsors(sponsors, studies)
-
-#     device = 'cuda' if torch.cuda.is_available() else 'cpu'
-#     sentiment_model = pipeline("text-classification", model=args.SENTIMENT_MODEL, device=device)
-#     encoder = SentenceTransformer(args.SENTENCE_ENCODER)
-#     crossencoder = CrossEncoder(args.SENTENCE_CROSSENCODER, max_length=512)
-
-#     if args.mode == 'get_news': # warning: this will take a long time (multiple weeks)
-#         # get top 1000 most popular phase 3 industry sponsors
-#         global_i = 0
-#         for name in tqdm(sorted(combined['name'])):
-#             # if name.lower() in os.listdir(args.SAVE_NEWS_LOG_PATH):
-#             last_results = None
-#             if os.path.exists(os.path.join(args.SAVE_NEWS_LOG_PATH, name.lower()+".json")):
-#                 print(f'{name} already exists')
-#                 if not continue_from_prev_log:
-#                     print(f'Skipping {name}')
-#                     continue
-#                 else:
-#                     last_results = json.load(open(os.path.join(args.SAVE_NEWS_LOG_PATH, name.lower()+".json")))        
-#                     all_dates = [eval(d)[0][0] for d in last_results.keys()]
-#                     last_year = sorted(all_dates)[-1]
-#                     start_date = (last_year, 1, 1)
-#                     last_results = {k: v for k, v in last_results.items() if eval(k)[0][0] < last_year}
-#                     print(f'Getting news for {name} from {start_date}')
-#             else:
-#                 print(f'Getting news for {name}')
-#                 min_date = combined[combined['name']==name]['study_first_submitted_date'].min()
-#                 start_date = (int(min_date.year), int(min_date.month), 1)
-#             print('start_date', start_date)
-#             news = get_related_news(name, start_date, num_months=12*50, SAVE_NEWS_LOG_PATH=args.SAVE_NEWS_LOG_PATH + name.lower() + '.json', last_results=last_results)
-#             global_i += 1
+MODES = ['get_news', 'process_news', 'correspond_news_and_studies']
+# Majority headline sentiment -> labeling-function vote; anything else (e.g. no news) stays -1.
+SENTIMENT_TO_LF = {'positive': 1, 'neutral': 1, 'negative': 0}
 
 
-#     # ======================== Process the news data ========================
-#     elif args.mode == 'process_news':
-#         print('Processing news data')
+def serpapi_search(query):
+    """One Google News search through SerpAPI; returns the raw response as a dict."""
+    import serpapi
+    client = serpapi.Client(api_key=os.getenv("SERPAPI_API_KEY"))
+    results = client.search({
+        'engine': 'google',
+        "tbm": "nws",
+        'q': query
+    })
+    return results.as_dict()
 
-#         all_company_dfs = []
-#         for company in sorted(os.listdir(args.SAVE_NEWS_LOG_PATH)):
-#             with open(os.path.join(company), 'rb') as f:
-#                 news = json.load(f)
-#             # print(company, ticker, news)
 
-#             all_titles = []
-#             all_descriptions = []
-#             all_dates = []
-#             all_publishers = []
-#             for k in news.keys():
-#                 if len(news[k]) > 0:
-#                     # print(k, news[k][0].keys())
-#                     for i in range(len(news[k])):
-#                         date = convert_to_datetime(news[k][i]['published date'])
-#                         # print(news[k][i]['published date'],date); quit()
-#                         all_dates.append(date)
-#                         all_titles.append(news[k][i]['title'])
-#                         all_descriptions.append(news[k][i]['description'])
-#                         all_publishers.append(news[k][i]['publisher']['title'])
+def select_studies(studies, interventions):
+    """Keep completed phase 1, 2 or 3 trials that test a drug or biological."""
+    interventions = interventions[interventions['intervention_type'].isin(['DRUG', 'BIOLOGICAL'])]
+    studies = studies[studies['nct_id'].isin(interventions['nct_id'])]
+    studies = studies[studies['overall_status']=='COMPLETED']
+    studies = studies.dropna(subset=['phase'])
+    return studies[studies['phase'].str.contains('1') | studies['phase'].str.contains('2') | studies['phase'].str.contains('3')]
 
-#             df = pd.DataFrame({'date': all_dates, 'title': all_titles, 'description': all_descriptions, 'publisher': all_publishers})
-#             df['company'] = company
-#             all_company_dfs.append(df)
-#         all_company_dfs = pd.concat(all_company_dfs)
 
-#         print("Processing sentiment")
-#         batch_size = 512
-#         all_label_preds = []
-#         all_label_probs = []
-#         titles = all_company_dfs['title'].tolist()
-#         for i in trange(0, len(titles), batch_size):
-#             out = sentiment_model(titles[i:i+batch_size], batch_size=batch_size)
-#             all_label_preds += [o['label'] for o in out]
-#             all_label_probs += [o['score'] for o in out]
-#         all_company_dfs['sentiment'] = all_label_preds
-#         all_company_dfs['sentiment_prob'] = all_label_probs
+def split_half(studies, second_half):
+    """The first half of the studies, or the second half when second_half is set."""
+    half = len(studies) // 2
+    return studies.iloc[half:] if second_half else studies.iloc[:half]
 
-#         # process title embeddings using pubmedbert
-#         print("Processing embeddings")
-#         encoded_titles = encoder.encode(titles, convert_to_numpy=True, device=device, batch_size=batch_size)
-#         np.save(args.SAVE_NEWS_EMBEDDING_PATH, encoded_titles)
 
-#         all_company_dfs.to_csv(args.SAVE_NEWS_PATH, index=False)
+def news_log_path(log_dir, nct_id):
+    return os.path.join(log_dir, nct_id + ".json")
 
-#     elif args.mode == 'correspond_news_and_studies':
-#         news_df = pd.read_csv(args.SAVE_NEWS_PATH)
-#         news_title_embedding = np.load(args.SAVE_NEWS_EMBEDDING_PATH)
-#         top_sponsors = combined
-#         interventions = pd.read_csv(args.CTTI_PATH+'interventions.txt', sep='|')
-#         conditions = pd.read_csv(args.CTTI_PATH+'conditions.txt', sep='|')
 
-#         studies = studies[studies['nct_id'].isin(top_sponsors['nct_id'])]
-#         studies = studies[studies['nct_id'].isin(interventions['nct_id'])]
-#         studies = studies[studies['nct_id'].isin(conditions['nct_id'])]
-#         news_df['date'] = pd.to_datetime(news_df['date'])
-#         studies['completion_date'] = pd.to_datetime(studies['completion_date'])
-#         # # studies['intervention_name'] = studies['nct_id'].map(interventions.set_index('nct_id')['name'])
-#         # studies_title_embedding = studies_title_embedding[studies.index.values]
+def scrape_news(nct_ids, log_dir, search=serpapi_search):
+    """Search the news for each trial and save the raw response to <log_dir>/<nct_id>.json.
 
-#         # map intervention and condition to study name2
-#         interventions['name'] = interventions['name'].astype(str)
-#         intervention_names = interventions.groupby('nct_id')['name'].apply(lambda x: ' '.join(x)).reset_index()
-#         intervention_names.columns = ['nct_id', 'intervention_name']
-#         condition_names = conditions.groupby('nct_id')['name'].apply(lambda x: ' '.join(x)).reset_index()
-#         condition_names.columns = ['nct_id', 'condition_name']
-#         studies = pd.merge(studies, intervention_names, on='nct_id', how='left')
-#         studies = pd.merge(studies, condition_names, on='nct_id', how='left')
-#         studies['title2'] = studies['intervention_name'] + ' ' + studies['condition_name']
+    Trials whose log already holds a non-empty response are skipped, so an interrupted run can be restarted.
+    """
+    for nct_id in tqdm(nct_ids):
+        path = news_log_path(log_dir, nct_id)
+        if os.path.exists(path):
+            with open(path, 'rb') as f:
+                news = json.load(f)
+            if len(news) > 0:
+                print(f'Already scraped {nct_id}, skipping')
+                continue
 
-#         studies_title2_embedding = encoder.encode(studies['title2'], convert_to_numpy=True, device='cuda', show_progress_bar=True)
-#         np.save(args.SAVE_STUDY_TITLE_EMBEDDING_PATH, studies_title2_embedding)
+        news = search(f"{nct_id} clinical trial")
+        if 'news_results' in news:
+            print(f'Got {len(news["news_results"])} news for {nct_id}')
 
-#         # print(news_df.shape, news_title_embedding.shape, studies.shape, studies_title2_embedding.shape)
-#         # # most relevant news for each study
+        with open(path, "w") as f:
+            json.dump(news, f)
 
-#         # for each study, filter out news that are not within 2 year of completion date
-#         top_k = 10
-#         topk_cols = [f'top_{i}' for i in range(top_k, 0, -1)] + [f'top_{i}_sim' for i in range(top_k, 0, -1)]
-#         studies[topk_cols] = pd.NA
-#         column_ind = studies.columns.get_loc(f'top_{top_k}')
 
-#         for i in trange(studies.shape[0]):
-#             if studies.iloc[i]['completion_date'] is pd.NaT:
-#                 continue
-#             # get sponsors of the study
-#             sponsors_ = top_sponsors[top_sponsors['nct_id'] == studies.iloc[i]['nct_id']]['name'].tolist()
-#             news_df_ = news_df[news_df['company'].isin(sponsors_)]
-#             news_df_ = news_df_[
-#                 np.abs((news_df_['date'] - studies.iloc[i]['completion_date']).dt.days) < 365*2
-#                 ]
-#             # print(news_df_.shape)
-#             if news_df_.shape[0] == 0:
-#                 continue
-#             news_title_embedding_ = news_title_embedding[news_df_.index]
-            
-#             similarity = studies_title2_embedding[i] @ news_title_embedding_.T
-#             inds = np.argsort(similarity)[-top_k:]
-#             sims = crossencoder.predict([(studies.iloc[i]['title2'], news_df_.iloc[ind]['title']) for ind in inds], show_progress_bar=False)
+def add_sentiment(news_results, sentiment_task):
+    """Label each news result in place with the sentiment of its title + snippet and the model's score."""
+    for item in news_results:
+        out = sentiment_task(item['title'] + ' ' + item['snippet'])
+        item['sentiment'] = out[0]['label']
+        item['sentiment_prob'] = out[0]['score']
 
-#             # original inds are indices in news_df_, we need to convert them to indices in news_df
-#             studies.iloc[i, column_ind:column_ind+len(inds)] = news_df_.iloc[inds].index
-#             studies.iloc[i, column_ind+top_k:column_ind+top_k+len(news_df_)] = sims
 
-#         studies.to_csv(args.SAVE_STUDY_NEWS_PATH, index=False)
+def load_scored_news(log_dir, sentiment_task):
+    """{nct_id: scored news results} for every log in log_dir that has a 'news_results' key."""
+    news_dict = {}
+    for file in tqdm(os.listdir(log_dir)):
+        with open(os.path.join(log_dir, file)) as f:
+            data = json.load(f)
+        if 'news_results' in data.keys():
+            add_sentiment(data['news_results'], sentiment_task)
+            news_dict[file.replace('.json','')] = data['news_results']
+    return news_dict
+
+
+def build_news_lfs(news_dict):
+    """One row per trial: its scored news results in columns 0..n-1, the list of their sentiments,
+    the majority sentiment ('None' when there is no news; ties go to the first one seen) and the vote 'lf'."""
+    news_df = pd.DataFrame.from_dict(news_dict, orient='index').reset_index().rename(columns={'index': 'nct_id'})
+    news_cols = news_df.columns[1:]
+    # trials with fewer results than the longest list are padded with None
+    news_df['valid_sentiments'] = news_df.apply(lambda x: [x[i]['sentiment'] for i in news_cols if x[i] is not None], axis=1)
+    news_df['mode'] = news_df['valid_sentiments'].apply(lambda x: Counter(x).most_common(1)[0][0] if len(x)>0 else 'None')
+
+    news_df['lf'] = -1
+    for sentiment, vote in SENTIMENT_TO_LF.items():
+        news_df.loc[news_df['mode']==sentiment, 'lf'] = vote
+    return news_df
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(description='Scrape news headlines for clinical trials and turn their sentiment into a labeling function.')
+    parser.add_argument('--mode', type=str, default='get_news', help='get_news or process_news (correspond_news_and_studies is no longer implemented)')
+    parser.add_argument('--continue_from_prev_log', type=bool, default=False,
+                        help='get_news only: scrape the second half of the selected trials instead of the first half')
+    parser.add_argument('--CTTI_PATH', type=str, default='./CITT/', help='folder with the CTTI studies.txt.zip and interventions.txt.zip')
+    parser.add_argument('--SENTIMENT_MODEL', type=str, default="cardiffnlp/twitter-roberta-base-sentiment-latest",
+                        help='Hugging Face sentiment model; its labels must be positive / neutral / negative')
+    parser.add_argument('--SAVE_NEWS_LOG_PATH', type=str, default='./news_logs/', help='folder for the per-trial SerpAPI responses')
+    parser.add_argument('--SAVE_STUDY_NEWS_PATH', type=str, default='./news_lfs.csv', help='output CSV of process_news')
+    parser.add_argument('--NCT_IDS_TO_PROCESS', type=str, default=None, help='optional CSV with an nct_id column to restrict get_news to')
+    return parser
+
+
+if __name__ == '__main__':
+    parser = build_parser()
+    args = parser.parse_args()
+    print(args)
+    assert args.mode in MODES
+
+    print(f'args.mode: {args.mode}')
+
+    if args.mode == 'get_news': # warning: this will take a long time (multiple weeks)
+        if not os.getenv("SERPAPI_API_KEY"):
+            parser.error('get_news needs a SerpAPI key in the SERPAPI_API_KEY environment variable')
+
+        print('Loading CTTI data')
+        studies = pd.read_csv(os.path.join(args.CTTI_PATH, 'studies.txt.zip'), sep='|', low_memory=False)
+        interventions = pd.read_csv(os.path.join(args.CTTI_PATH, 'interventions.txt.zip'), sep='|', low_memory=False)
+        print('Loaded CTTI data')
+        studies = select_studies(studies, interventions)
+
+        if args.NCT_IDS_TO_PROCESS is not None:
+            nct_ids_to_process = pd.read_csv(args.NCT_IDS_TO_PROCESS)
+            studies = studies[studies['nct_id'].isin(nct_ids_to_process['nct_id'])]
+        print(f'Processing {studies.shape[0]} studies')
+
+        studies = split_half(studies, args.continue_from_prev_log)
+        scrape_news(studies['nct_id'], args.SAVE_NEWS_LOG_PATH)
+
+    elif args.mode == 'process_news':
+        from transformers import pipeline
+        sentiment_task = pipeline("sentiment-analysis", model=args.SENTIMENT_MODEL)
+
+        news_df = build_news_lfs(load_scored_news(args.SAVE_NEWS_LOG_PATH, sentiment_task))
+        print(news_df['lf'].value_counts())
+        news_df.to_csv(args.SAVE_STUDY_NEWS_PATH, index=False)
+
+    else:
+        raise NotImplementedError('correspond_news_and_studies was removed together with the old GNews scraper')
