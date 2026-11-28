@@ -118,7 +118,7 @@ Begin!
                                     messages=[
                                                 {
                                                     "role": "user",
-                                                    "content": prompt,
+                                                    "content": edited_prompt,
                                                 }],
                                     temperature=temperature,
                                 )

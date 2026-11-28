@@ -176,3 +176,19 @@ def test_cli_uses_azure_settings_from_environment(tmp_path, monkeypatch, fake_op
     assert kwargs == {'api_key': 'az-key', 'azure_endpoint': 'https://example.invalid',
                       'azure_deployment': 'my-deploy', 'api_version': '2024-01-01'}
     assert [c['model'] for c in client.calls] == ['my-deploy']
+
+
+def test_request_carries_the_filled_prompt_not_the_template(tmp_path):
+    # Regression: from 2024-10-31 the request sent the raw template, so the model never saw the trial.
+    row = _row('NCT009')
+    row['top_1_similar_article_abstract'] = 'Primary endpoint met with p<0.001.'
+    top2, save_path = _layout(tmp_path, [row])
+    client = _FakeClient(['{"outcome": "success"}'])
+
+    get_llm_predictions.main(top2, save_path, 'my-model', client, upd_nct=['NCT009'])
+
+    content = client.calls[0]['messages'][0]['content']
+    assert 'NCT009' in content and 'Official NCT009' in content
+    assert 'Primary endpoint met with p<0.001.' in content
+    for placeholder in ('[NCT ID]', '[CLINICAL TRIAL TITLE]', '[ABSTRACT]'):
+        assert placeholder not in content
