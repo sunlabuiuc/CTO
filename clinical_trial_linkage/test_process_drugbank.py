@@ -80,10 +80,14 @@ def test_parse_drugbank_handles_single_repeated_and_missing_children():
     df = parse_drugbank(records)
     assert list(df.columns) == ['Name', 'Synonyms', 'International Brands', 'Indications', 'Products',
                                 'Products NDC ID', 'NDC Product Code']
-    assert df.to_dict('records') == [
+    records_out = df.to_dict('records')
+    # A missing indication is None under pandas 2 and NaN under pandas 3 (string dtype); both write
+    # the same empty CSV cell.
+    assert pd.isna(records_out[1].pop('Indications'))
+    assert records_out == [
         {'Name': 'A', 'Synonyms': ['a1'], 'International Brands': [], 'Indications': 'i',
          'Products': ['P1', 'P2'], 'Products NDC ID': ['1', '2'], 'NDC Product Code': ['c1', 'c2']},
-        {'Name': 'B', 'Synonyms': [], 'International Brands': ['BB'], 'Indications': None,
+        {'Name': 'B', 'Synonyms': [], 'International Brands': ['BB'],
          'Products': [], 'Products NDC ID': [], 'NDC Product Code': []},
     ]
 
