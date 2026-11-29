@@ -18,7 +18,7 @@ Every script takes `--save_path`, the root data folder, and reads and writes fix
 ## Prerequisites
 
 - The CTTI (AACT) pipe-delimited export; `download_ctti.py` at the repository root fetches it. Its folder is `--data_path` below.
-- The FDA Orange Book and the openFDA [NDC directory](https://open.fda.gov/data/downloads/): `python download_data.py --save_path $SAVE_PATH` downloads both. The 2024-04 Orange Book used for the released dataset is in `FDA_approvals/EOBZIP_2024_04/`; copy its `products.txt` to `<save_path>/FDA/FDA_new/` to reproduce it. See the [Orange Book data files](https://www.fda.gov/drugs/drug-approvals-and-databases/orange-book-data-files) for details.
+- The FDA Orange Book and the openFDA [NDC directory](https://open.fda.gov/data/downloads/): `python download_data.py --save_path $SAVE_PATH` downloads the current edition of both. The released dataset used the April 2024 Orange Book, so a later edition can match more approvals in step 5. See the [Orange Book data files](https://www.fda.gov/drugs/drug-approvals-and-databases/orange-book-data-files) for details.
 - The drug name mapping `drug_mapping.json` provided here; copy it to `<save_path>/drug_bank/`. To rebuild it, save the [DrugBank](https://go.drugbank.com/releases/latest) full database (account needed) as `<save_path>/drug_bank/drugbank_all_full_database.xml.zip` and run:
 
 ```bash
