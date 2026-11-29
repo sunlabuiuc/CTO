@@ -4,7 +4,7 @@
 
 ## Prerequisites
 
-- The CTTI (AACT) flat files from [CTTI](https://aact.ctti-clinicaltrials.org/download). The script reads `studies.txt.zip` and `interventions.txt.zip` from `--CTTI_PATH`.
+- The CTTI (AACT) flat files from [CTTI](https://aact.ctti-clinicaltrials.org/download). The script reads `studies.txt.zip` and `interventions.txt.zip` from the folder passed as `--data_path` (the old name `--CTTI_PATH` still works).
 - A SerpAPI key for `get_news`, supplied through the `SERPAPI_API_KEY` environment variable. The script stops right away if it is not set.
 - `pip install serpapi` for `get_news`, and `transformers` plus `torch` for `process_news`.
 
@@ -14,7 +14,7 @@ For every completed phase 1, 2 or 3 drug or biological trial, the script searche
 
 ```bash
 export SERPAPI_API_KEY=<your key>
-python news_headlines/get_news.py --mode=get_news --CTTI_PATH=<ctti_dir> --SAVE_NEWS_LOG_PATH=./news_logs/
+python news_headlines/get_news.py --mode=get_news --data_path=<ctti_dir> --SAVE_NEWS_LOG_PATH=./news_logs/
 ```
 
 Each run covers half of the selected trials: the first half by default, the second half with `--continue_from_prev_log=True`. `--NCT_IDS_TO_PROCESS=<csv>` restricts the run to the trials listed in the `nct_id` column of a CSV file.

@@ -2,7 +2,8 @@
 
 Modes:
 - get_news: search Google News (through SerpAPI) for "<nct_id> clinical trial" for each completed
-  phase 1-3 drug or biological trial in the CTTI dump, and save each raw SerpAPI response to
+  phase 1-3 drug or biological trial in the CTTI folder given by --data_path (old name --CTTI_PATH),
+  and save each raw SerpAPI response to
   SAVE_NEWS_LOG_PATH/<nct_id>.json. Needs a SerpAPI key in the SERPAPI_API_KEY environment variable.
 - process_news: score every saved headline (title + snippet) with a sentiment model and write one row
   per trial with the majority sentiment and its labeling-function vote to SAVE_STUDY_NEWS_PATH.
@@ -113,7 +114,8 @@ def build_parser():
     parser.add_argument('--mode', type=str, default='get_news', help='get_news or process_news (correspond_news_and_studies is no longer implemented)')
     parser.add_argument('--continue_from_prev_log', type=bool, default=False,
                         help='get_news only: scrape the second half of the selected trials instead of the first half')
-    parser.add_argument('--CTTI_PATH', type=str, default='./CITT/', help='folder with the CTTI studies.txt.zip and interventions.txt.zip')
+    parser.add_argument('--data_path', '--CTTI_PATH', dest='data_path', type=str, default='./CITT/',
+                        help='folder with the CTTI studies.txt.zip and interventions.txt.zip (--CTTI_PATH is the old name)')
     parser.add_argument('--SENTIMENT_MODEL', type=str, default="cardiffnlp/twitter-roberta-base-sentiment-latest",
                         help='Hugging Face sentiment model; its labels must be positive / neutral / negative')
     parser.add_argument('--SAVE_NEWS_LOG_PATH', type=str, default='./news_logs/', help='folder for the per-trial SerpAPI responses')
@@ -135,8 +137,8 @@ if __name__ == '__main__':
             parser.error('get_news needs a SerpAPI key in the SERPAPI_API_KEY environment variable')
 
         print('Loading CTTI data')
-        studies = pd.read_csv(os.path.join(args.CTTI_PATH, 'studies.txt.zip'), sep='|', low_memory=False)
-        interventions = pd.read_csv(os.path.join(args.CTTI_PATH, 'interventions.txt.zip'), sep='|', low_memory=False)
+        studies = pd.read_csv(os.path.join(args.data_path, 'studies.txt.zip'), sep='|', low_memory=False)
+        interventions = pd.read_csv(os.path.join(args.data_path, 'interventions.txt.zip'), sep='|', low_memory=False)
         print('Loaded CTTI data')
         studies = select_studies(studies, interventions)
 

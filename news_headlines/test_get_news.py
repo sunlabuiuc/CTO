@@ -99,7 +99,7 @@ def test_get_news_mode_scrapes_first_half_and_skips_existing_logs(tmp_path, monk
     (logs / 'NCT02.json').write_text(json.dumps({'news_results': [{'title': 'old', 'snippet': 'old'}]}))
     monkeypatch.setenv('SERPAPI_API_KEY', 'test-key')
 
-    run_script(monkeypatch, '--mode=get_news', f'--CTTI_PATH={ctti}', f'--SAVE_NEWS_LOG_PATH={logs}')
+    run_script(monkeypatch, '--mode=get_news', f'--data_path={ctti}', f'--SAVE_NEWS_LOG_PATH={logs}')
 
     assert fake_heavy_modules['queries'] == ['NCT01 clinical trial']
     assert fake_heavy_modules['api_keys'] == ['test-key']
@@ -116,6 +116,7 @@ def test_get_news_mode_second_half_with_continue_flag(tmp_path, monkeypatch, fak
     write_ctti(ctti)
     monkeypatch.setenv('SERPAPI_API_KEY', 'test-key')
 
+    # The old flag name --CTTI_PATH still works.
     run_script(monkeypatch, '--mode=get_news', '--continue_from_prev_log=True',
                f'--CTTI_PATH={ctti}', f'--SAVE_NEWS_LOG_PATH={logs}')
 
@@ -132,7 +133,7 @@ def test_get_news_mode_nct_ids_to_process(tmp_path, monkeypatch, fake_heavy_modu
     pd.DataFrame({'nct_id': ['NCT02', 'NCT08', 'NCT03']}).to_csv(ids, index=False)
     monkeypatch.setenv('SERPAPI_API_KEY', 'test-key')
 
-    run_script(monkeypatch, '--mode=get_news', f'--CTTI_PATH={ctti}',
+    run_script(monkeypatch, '--mode=get_news', '--data_path', ctti,
                f'--SAVE_NEWS_LOG_PATH={logs}', f'--NCT_IDS_TO_PROCESS={ids}')
 
     # NCT03 is filtered out by status; of NCT02 and NCT08 the first half is NCT02.
@@ -144,7 +145,7 @@ def test_get_news_mode_without_key_stops_before_searching(tmp_path, monkeypatch,
     logs.mkdir()
     monkeypatch.delenv('SERPAPI_API_KEY', raising=False)
     with pytest.raises(SystemExit):
-        run_script(monkeypatch, '--mode=get_news', f'--CTTI_PATH={tmp_path}/missing/', f'--SAVE_NEWS_LOG_PATH={logs}')
+        run_script(monkeypatch, '--mode=get_news', f'--data_path={tmp_path}/missing/', f'--SAVE_NEWS_LOG_PATH={logs}')
     assert fake_heavy_modules['queries'] == []
     assert os.listdir(logs) == []
 
@@ -191,11 +192,16 @@ def test_correspond_news_and_studies_is_not_implemented(monkeypatch, fake_heavy_
 def test_parser_defaults():
     args = get_news.build_parser().parse_args([])
     assert vars(args) == {
-        'mode': 'get_news', 'continue_from_prev_log': False, 'CTTI_PATH': './CITT/',
+        'mode': 'get_news', 'continue_from_prev_log': False, 'data_path': './CITT/',
         'SENTIMENT_MODEL': 'cardiffnlp/twitter-roberta-base-sentiment-latest',
         'SAVE_NEWS_LOG_PATH': './news_logs/', 'SAVE_STUDY_NEWS_PATH': './news_lfs.csv',
         'NCT_IDS_TO_PROCESS': None,
     }
+
+
+@pytest.mark.parametrize('flag', ['--data_path', '--CTTI_PATH'])
+def test_data_path_flag_and_its_old_name(flag):
+    assert get_news.build_parser().parse_args([flag, '/data/ctti']).data_path == '/data/ctti'
 
 
 def test_select_studies_keeps_completed_phase_1_to_3_drug_trials():
