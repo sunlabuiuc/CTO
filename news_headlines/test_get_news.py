@@ -192,7 +192,7 @@ def test_correspond_news_and_studies_is_not_implemented(monkeypatch, fake_heavy_
 def test_parser_defaults():
     args = get_news.build_parser().parse_args([])
     assert vars(args) == {
-        'mode': 'get_news', 'continue_from_prev_log': False, 'data_path': './CITT/',
+        'mode': 'get_news', 'continue_from_prev_log': False, 'data_path': '../CTTI/',
         'SENTIMENT_MODEL': 'cardiffnlp/twitter-roberta-base-sentiment-latest',
         'SAVE_NEWS_LOG_PATH': './news_logs/', 'SAVE_STUDY_NEWS_PATH': './news_lfs.csv',
         'NCT_IDS_TO_PROCESS': None,

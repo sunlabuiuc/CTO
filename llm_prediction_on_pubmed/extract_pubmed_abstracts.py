@@ -144,7 +144,7 @@ def main(data_path,NCBI_api_key, dev = False):
 
 def build_parser():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--data_path', type=str, default= None, help='Path to the CITI data folder')
+    parser.add_argument('--data_path', type=str, default= None, help='Path to the CTTI data folder')
     parser.add_argument('--NCBI_api_key', type=str, default=os.environ.get('NCBI_API_KEY'),
                         help='NCBI API key (default: the NCBI_API_KEY environment variable)')
     parser.add_argument('--save_path', type=str, default= None, help='Path to save the extracted data')
@@ -159,7 +159,7 @@ if __name__ == '__main__':
     NCBI_api_key = args.NCBI_api_key
 
     if data_path is None:
-        raise ValueError('Please provide the path to the CITI data folder')
+        raise ValueError('Please provide the path to the CTTI data folder')
     if NCBI_api_key is None:
         raise ValueError('Please provide the NCBI API key')
     if args.save_path is None:

@@ -177,7 +177,7 @@ def no_ncbi_env(monkeypatch):
 
 
 def test_cli_requires_data_path(tmp_path, monkeypatch, no_ncbi_env):
-    with pytest.raises(ValueError, match='Please provide the path to the CITI data folder'):
+    with pytest.raises(ValueError, match='Please provide the path to the CTTI data folder'):
         _run_cli(monkeypatch, ['--save_path', str(tmp_path)])
 
 

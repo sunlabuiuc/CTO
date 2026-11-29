@@ -114,7 +114,7 @@ def build_parser():
     parser.add_argument('--mode', type=str, default='get_news', help='get_news or process_news (correspond_news_and_studies is no longer implemented)')
     parser.add_argument('--continue_from_prev_log', type=bool, default=False,
                         help='get_news only: scrape the second half of the selected trials instead of the first half')
-    parser.add_argument('--data_path', '--CTTI_PATH', dest='data_path', type=str, default='./CITT/',
+    parser.add_argument('--data_path', '--CTTI_PATH', dest='data_path', type=str, default='../CTTI/',
                         help='folder with the CTTI studies.txt.zip and interventions.txt.zip (--CTTI_PATH is the old name)')
     parser.add_argument('--SENTIMENT_MODEL', type=str, default="cardiffnlp/twitter-roberta-base-sentiment-latest",
                         help='Hugging Face sentiment model; its labels must be positive / neutral / negative')

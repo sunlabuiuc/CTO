@@ -156,14 +156,14 @@ def main(data_path,save_path,dev = False):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--data_path', type=str, default=None , help='Path to the CITI data folder')
+    parser.add_argument('--data_path', type=str, default=None , help='Path to the CTTI data folder')
     parser.add_argument('--save_path', type=str, default= None, help='Path to save the extracted data')
     parser.add_argument('--dev', action='store_true', help='Run in development mode')
     
     args = parser.parse_args()
 
     if args.data_path is None:
-        raise ValueError('Please provide the path to the CITI data folder')
+        raise ValueError('Please provide the path to the CTTI data folder')
     if args.save_path is None:
         raise ValueError('Please provide the path to main folder where extracted pubmed data is saved')
     
