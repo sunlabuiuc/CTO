@@ -2,6 +2,8 @@ import sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import importlib
+import runpy
+import time
 import types
 
 import numpy as np
@@ -134,8 +136,40 @@ def test_process_stocks_writes_slopes_per_sponsor_trial(tmp_path, gs):
 
 def test_parser_defaults(gs):
     args = gs.build_parser().parse_args([])
-    assert vars(args) == {'CTTI_PATH': '../CTTI/', 'TICKERS_PATH': './tickers.csv',
+    assert vars(args) == {'data_path': '../CTTI/', 'TICKERS_PATH': './tickers.csv',
                           'SAVE_STOCKS_PATH': './stock_data.csv.zip', 'SAVE_STOCKS_SLOPES_PATH': './stock_labels.csv'}
+
+
+@pytest.mark.parametrize('flag', ['--data_path', '--CTTI_PATH'])
+def test_data_path_flag_and_its_old_name_set_the_ctti_folder(gs, flag):
+    assert gs.build_parser().parse_args([flag, '/ctti']).data_path == '/ctti'
+    assert gs.build_parser().parse_args([f'{flag}=/ctti/']).data_path == '/ctti/'
+
+
+@pytest.mark.parametrize('flag', ['--data_path', '--CTTI_PATH'])
+def test_script_reads_sponsors_from_the_data_path_folder(tmp_path, monkeypatch, flag):
+    yf = types.ModuleType('yfinance')
+    yf.Ticker = lambda symbol: types.SimpleNamespace(history=lambda period: make_history(10))
+    monkeypatch.setitem(sys.modules, 'yfinance', yf)
+    ctti = tmp_path / 'ctti'
+    ctti.mkdir()
+    pd.DataFrame({'id': [1], 'nct_id': ['NCT01'], 'name': ['Acme Pharma']}).to_csv(
+        ctti / 'sponsors.txt', sep='|', index=False)
+    pd.DataFrame({'nct_id': ['NCT01'], 'completion_date': ['2019-12-31']}).to_csv(
+        ctti / 'studies.txt', sep='|', index=False)
+    tickers = tmp_path / 'tickers.csv'
+    pd.DataFrame({'name': ['Acme Pharma'], 'Ticker': ['AAA']}).to_csv(tickers, index=False)
+    out = tmp_path / 'stock_labels.csv'
+    monkeypatch.setattr(time, 'sleep', lambda seconds: None)
+    monkeypatch.setattr(sys, 'argv', ['get_stocks.py', flag, str(ctti), f'--TICKERS_PATH={tickers}',
+                                      f'--SAVE_STOCKS_PATH={tmp_path / "stock_data.csv.zip"}',
+                                      f'--SAVE_STOCKS_SLOPES_PATH={out}'])
+
+    runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'get_stocks.py'), run_name='__main__')
+
+    df = pd.read_csv(out)
+    assert df['nct_id'].tolist() == ['NCT01']
+    assert df['Slope'].tolist() == pytest.approx([0.8])
 
 
 def test_module_imports_without_yfinance(monkeypatch):

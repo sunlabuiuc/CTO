@@ -111,7 +111,8 @@ def process_stocks(CTTI_PATH, SAVE_STOCKS_PATH, SAVE_STOCKS_SLOPES_PATH):
 
 def build_parser():
     parser = argparse.ArgumentParser(description='Download sponsor stock prices and compute the post-completion stock price slope of each trial.')
-    parser.add_argument('--CTTI_PATH', type=str, default='../CTTI/', help='folder with the CTTI sponsors.txt and studies.txt')
+    parser.add_argument('--data_path', '--CTTI_PATH', dest='data_path', type=str, default='../CTTI/',
+                        help='folder with the CTTI sponsors.txt and studies.txt (--CTTI_PATH is the old name)')
     parser.add_argument('--TICKERS_PATH', type=str, default='./tickers.csv', help="CSV with the sponsor 'name' and its 'Ticker'")
     parser.add_argument('--SAVE_STOCKS_PATH', type=str, default='./stock_data.csv.zip', help='output: zipped CSV of the price histories')
     parser.add_argument('--SAVE_STOCKS_SLOPES_PATH', type=str, default='./stock_labels.csv', help="output: CSV of trials with their 'Slope'")
@@ -121,4 +122,4 @@ if __name__ == '__main__':
     args = build_parser().parse_args()
 
     get_stocks(args.TICKERS_PATH, args.SAVE_STOCKS_PATH)
-    process_stocks(args.CTTI_PATH, args.SAVE_STOCKS_PATH, args.SAVE_STOCKS_SLOPES_PATH)
+    process_stocks(args.data_path, args.SAVE_STOCKS_PATH, args.SAVE_STOCKS_SLOPES_PATH)

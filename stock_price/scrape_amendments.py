@@ -57,7 +57,8 @@ def scrape_amendment_counts(nct_ids, get_card_html, save_path):
 
 def build_parser():
     parser = argparse.ArgumentParser(description='Scrape the number of protocol amendments of recent trials from clinicaltrials.gov.')
-    parser.add_argument('--CTTI_PATH', type=str, default='../CTTI/', help='folder with the CTTI studies.txt and interventions.txt')
+    parser.add_argument('--data_path', '--CTTI_PATH', dest='data_path', type=str, default='../CTTI/',
+                        help='folder with the CTTI studies.txt and interventions.txt (--CTTI_PATH is the old name)')
     parser.add_argument('--SAVE_PATH', type=str, default='./amendment_counts.csv')
     parser.add_argument("--years", type=int, default=2, help="Number of years back to scrape amendments for")
     return parser
@@ -68,8 +69,8 @@ if __name__ == '__main__':
     from selenium import webdriver
     from selenium.webdriver.firefox.options import Options
 
-    studies = pd.read_csv(os.path.join(args.CTTI_PATH, 'studies.txt'), sep='|')
-    interventions = pd.read_csv(os.path.join(args.CTTI_PATH, 'interventions.txt'), sep='|')
+    studies = pd.read_csv(os.path.join(args.data_path, 'studies.txt'), sep='|')
+    interventions = pd.read_csv(os.path.join(args.data_path, 'interventions.txt'), sep='|')
     studies = select_studies(studies, interventions, args.years, time.localtime().tm_year)
 
     firefox_options = Options()

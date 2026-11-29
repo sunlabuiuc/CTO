@@ -99,7 +99,7 @@ def test_script_scrapes_recent_drug_trials(tmp_path, monkeypatch, fake_selenium,
     ctti = tmp_path / 'ctti'
     write_ctti(str(ctti), time.localtime().tm_year)
     out = tmp_path / 'amendment_counts.csv'
-    monkeypatch.setattr(sys, 'argv', [SCRIPT, f'--CTTI_PATH={ctti}', f'--SAVE_PATH={out}', '--years=2'])
+    monkeypatch.setattr(sys, 'argv', [SCRIPT, f'--data_path={ctti}', f'--SAVE_PATH={out}', '--years=2'])
 
     runpy.run_path(SCRIPT, run_name='__main__')
 
@@ -116,7 +116,13 @@ def test_script_scrapes_recent_drug_trials(tmp_path, monkeypatch, fake_selenium,
 
 def test_parser_defaults():
     args = sa.build_parser().parse_args([])
-    assert vars(args) == {'CTTI_PATH': '../CTTI/', 'SAVE_PATH': './amendment_counts.csv', 'years': 2}
+    assert vars(args) == {'data_path': '../CTTI/', 'SAVE_PATH': './amendment_counts.csv', 'years': 2}
+
+
+@pytest.mark.parametrize('flag', ['--data_path', '--CTTI_PATH'])
+def test_data_path_flag_and_its_old_name_set_the_ctti_folder(flag):
+    assert sa.build_parser().parse_args([flag, '/ctti']).data_path == '/ctti'
+    assert sa.build_parser().parse_args([f'{flag}=/ctti/']).data_path == '/ctti/'
 
 
 def test_select_studies_filters_type_status_phase_and_start_year(tmp_path):
