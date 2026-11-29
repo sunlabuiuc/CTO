@@ -600,6 +600,44 @@ def parse_class_balance(text):
     return class_balance
 
 
+#: --profile bundles of the options that change labels, as the strings their flags take.
+#:
+#: 'release', the default, is the set of defaults that reproduces the released labels. 'v2' is a
+#: convenience bundle of the opt-in options the code already offers: one column per labeling
+#: function, abstain instead of failure for missing evidence, the status and p-value channels as
+#: votes, and TOP's test split held out. It is not a validated label definition. Neither the code
+#: nor its comments define another success prior, so v2 keeps the released class_balance.
+#: A flag passed explicitly overrides its profile value (resolve_profile).
+PROFILES = {
+    'release': {
+        'lf_duplication': 'legacy',
+        'lf_polarity': 'legacy',
+        'override_mode': 'legacy',
+        'hint_splits': ','.join(HINT_SPLITS_LEGACY),
+        'class_balance': '.4,.4,.4',
+    },
+    'v2': {
+        'lf_duplication': 'dedupe',
+        'lf_polarity': 'abstain',
+        'override_mode': 'vote',
+        'hint_splits': ','.join(HINT_SPLITS_HELDOUT),
+        'class_balance': '.4,.4,.4',
+    },
+}
+
+
+def resolve_profile(args):
+    """Fill each profile option left unset on the command line (None) from PROFILES[args.profile].
+    Returns the names of the options that were passed explicitly, which keep their own value."""
+    passed = []
+    for name, value in PROFILES[args.profile].items():
+        if getattr(args, name) is None:
+            setattr(args, name, value)
+        else:
+            passed.append(name)
+    return passed
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description='Combine the CTO labeling functions into trial outcome labels.')
     parser.add_argument('--LF_EACH_THRESH_PATH', type=str, default='./lf_each_thresh.csv',
@@ -635,34 +673,49 @@ def build_parser():
     parser.add_argument('--SAVE_PATH', type=str, default="./")
     parser.add_argument('--SKIP_LIST', type=str, default=None,
                         help="Python list literal of vote-matrix columns to leave out, e.g. \"['new_headlines']\".")
-    parser.add_argument('--lf_duplication', type=str, default='legacy', choices=['legacy', 'dedupe'],
+    parser.add_argument('--profile', type=str, default='release', choices=list(PROFILES),
+                        help="Defaults for the five options below. 'release' reproduces the released "
+                             "labels; 'v2' bundles the opt-in options (dedupe, abstain, vote, "
+                             "train,valid) for convenience and is not a validated label definition. "
+                             "Each of the five flags, when passed, overrides its profile value.")
+    # The five options below default to None so that resolve_profile can tell a passed flag from
+    # an unset one; parse_args fills the unset ones from --profile.
+    parser.add_argument('--lf_duplication', type=str, default=None, choices=['legacy', 'dedupe'],
                         help="'legacy' repeats hint/status/gpt/linkage as byte-identical columns, as "
                              "released. 'dedupe' emits one column per distinct labeling function, "
-                             "which is what Snorkel's conditional-independence assumption requires.")
-    parser.add_argument('--hint_splits', type=str, default=','.join(HINT_SPLITS_LEGACY),
-                        help="TOP/HINT splits the hint labeling function may read. The default "
-                             "includes 'test', so TOP's held-out labels enter this label model (and "
-                             "supervise it in RF/SVM/LR mode). Pass 'train,valid' to hold them out.")
-    parser.add_argument('--lf_polarity', type=str, default='legacy', choices=list(LF_POLARITIES),
+                             "which is what Snorkel's conditional-independence assumption requires. "
+                             "Default from --profile (release: legacy, v2: dedupe).")
+    parser.add_argument('--hint_splits', type=str, default=None,
+                        help="TOP/HINT splits the hint labeling function may read. The release "
+                             "default includes 'test', so TOP's held-out labels enter this label model "
+                             "(and supervise it in RF/SVM/LR mode). Pass 'train,valid' to hold them out. "
+                             "Default from --profile (release: train,valid,test, v2: train,valid).")
+    parser.add_argument('--lf_polarity', type=str, default=None, choices=list(LF_POLARITIES),
                         help="'legacy' reproduces the released labels (unposted results, linkage 'Recent "
-                             "trial' and GPT 'Not sure' vote failure); 'abstain' makes those cases abstain.")
-    parser.add_argument('--override_mode', type=str, default='legacy', choices=['legacy', 'vote'],
+                             "trial' and GPT 'Not sure' vote failure); 'abstain' makes those cases abstain. "
+                             "Default from --profile (release: legacy, v2: abstain).")
+    parser.add_argument('--override_mode', type=str, default=None, choices=['legacy', 'vote'],
                         help="'legacy' applies the status and p-value overrides on top of the fitted "
                              "label model, as released. 'vote' lets both channels enter the model as "
-                             "votes and be weighted with everything else.")
-    parser.add_argument('--class_balance', type=str, default='.4,.4,.4',
+                             "votes and be weighted with everything else. "
+                             "Default from --profile (release: legacy, v2: vote).")
+    parser.add_argument('--class_balance', type=str, default=None,
                         help="DP-mode success prior, per phase, comma-separated. The released value "
                              "is a single number reused for all three phases and all years; the "
-                             "observed success share moves by more than 0.25 over the covered decade.")
+                             "observed success share moves by more than 0.25 over the covered decade. "
+                             "Default from --profile (.4,.4,.4 in both).")
     return parser
 
 
 def parse_args(argv=None):
+    """Parse the command line and fill the profile options from --profile. args.profile_overrides
+    lists the profile options that were passed explicitly."""
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.CTO_GOLD_PATH is None:
         parser.error('--CTO_GOLD_PATH is required: the CTO gold labels are held out of threshold tuning '
                      'and used to score the labels.')
+    args.profile_overrides = resolve_profile(args)
     return args
 
 
@@ -842,6 +895,10 @@ if __name__=='__main__':
     linkage_as_of, linkage_windows = linkage_provenance(pd.read_csv(args.LINKAGE_PATH, low_memory=False))
     run_config = {
         'label_mode': args.label_mode,
+        # the five profile options are recorded below as resolved; profile_overrides names the ones
+        # passed explicitly, so a run is the plain profile only when that list is empty
+        'profile': args.profile,
+        'profile_overrides': args.profile_overrides,
         'lf_polarity': args.lf_polarity,
         'linkage_as_of_date': linkage_as_of,
         'linkage_censoring_window_by_phase': linkage_windows,

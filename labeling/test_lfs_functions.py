@@ -518,8 +518,15 @@ def test_threshold_table_round_trips_through_select_best_thresholds(tmp_path):
 GOLD = ['--CTO_GOLD_PATH', 'gold.csv']
 
 
+#: The values that reproduce the released labels, written out so a change to PROFILES['release']
+#: fails here.
+RELEASE_DEFAULTS = {'lf_duplication': 'legacy', 'lf_polarity': 'legacy', 'override_mode': 'legacy',
+                    'hint_splits': 'train,valid,test', 'class_balance': '.4,.4,.4'}
+
+
 def test_parser_defaults_are_unchanged():
-    args = lfs.build_parser().parse_args([])
+    assert lfs.build_parser().parse_args([]).CTO_GOLD_PATH is None
+    args = lfs.parse_args(GOLD)
     assert args.LF_EACH_THRESH_PATH == './lf_each_thresh.csv'
     assert args.CTTI_PATH == '../CTTI/'
     assert args.HINT_PATH == './clinical-trial-outcome-prediction/data/'
@@ -527,12 +534,46 @@ def test_parser_defaults_are_unchanged():
     assert args.get_thresholds is False
     assert args.SAVE_PATH == './'
     assert args.SKIP_LIST is None
-    assert args.lf_duplication == 'legacy'
-    assert args.hint_splits == 'train,valid,test'
-    assert args.lf_polarity == 'legacy'
-    assert args.override_mode == 'legacy'
-    assert args.class_balance == '.4,.4,.4'
-    assert args.CTO_GOLD_PATH is None
+    assert args.STOCK_PATH is None and args.AMENDMENTS_PATH is None
+    assert args.profile == 'release' and args.profile_overrides == []
+    assert {name: getattr(args, name) for name in RELEASE_DEFAULTS} == RELEASE_DEFAULTS
+
+
+def test_release_profile_resolves_to_the_released_defaults():
+    assert lfs.PROFILES['release'] == RELEASE_DEFAULTS
+    assert vars(lfs.parse_args(GOLD + ['--profile', 'release'])) == vars(lfs.parse_args(GOLD))
+
+
+def test_v2_profile_bundles_the_opt_in_options():
+    args = lfs.parse_args(GOLD + ['--profile=v2'])
+    assert {name: getattr(args, name) for name in RELEASE_DEFAULTS} == {
+        'lf_duplication': 'dedupe', 'lf_polarity': 'abstain', 'override_mode': 'vote',
+        'hint_splits': 'train,valid', 'class_balance': '.4,.4,.4'}
+    assert args.profile_overrides == []
+
+
+def test_explicit_flags_override_the_profile():
+    args = lfs.parse_args(GOLD + ['--profile=v2', '--lf_polarity=legacy', '--hint_splits=train,valid,test'])
+    assert args.lf_polarity == 'legacy' and args.hint_splits == 'train,valid,test'
+    assert args.lf_duplication == 'dedupe' and args.override_mode == 'vote'
+    assert args.profile_overrides == ['lf_polarity', 'hint_splits']   # in PROFILES order
+
+    args = lfs.parse_args(GOLD + ['--override_mode=vote', '--class_balance=.3'])
+    assert args.profile == 'release' and args.override_mode == 'vote' and args.class_balance == '.3'
+    assert args.lf_polarity == 'legacy' and args.profile_overrides == ['override_mode', 'class_balance']
+
+
+def test_unknown_profile_is_rejected():
+    with pytest.raises(SystemExit):
+        lfs.parse_args(GOLD + ['--profile=v3'])
+
+
+@pytest.mark.parametrize('profile', sorted(lfs.PROFILES))
+def test_every_profile_value_is_one_its_flag_accepts(profile):
+    values = lfs.PROFILES[profile]
+    assert set(values) == set(RELEASE_DEFAULTS)
+    args = lfs.parse_args(GOLD + [f'--{name}={value}' for name, value in values.items()])   # checks choices
+    assert lfs.parse_hint_splits(args.hint_splits) and lfs.parse_class_balance(args.class_balance)
 
 
 def test_cto_gold_path_is_required():
@@ -671,6 +712,26 @@ def test_script_writes_thresholds_labels_and_run_config(tmp_path):
     config = json.loads((save / 'run_config_lr.json').read_text())
     assert config['label_mode'] == 'LR' and config['n_hint_cols'] == 3
     assert config['hint_splits'] == ['train', 'valid', 'test'] and config['class_balance'] == [.4, .4, .4]
+    assert config['profile'] == 'release' and config['profile_overrides'] == []
+    assert (config['lf_duplication'], config['lf_polarity'], config['override_mode']) == ('legacy',) * 3
+
+
+def test_script_records_the_profile_and_its_resolved_values(tmp_path):
+    """--profile v2 with one flag overridden: run_config holds the profile, the resolved values and
+    the overridden flag, and the vote matrix follows the profile (one hint column under dedupe)."""
+    import json
+
+    save = tmp_path / 'out'
+    _run_lfs(tmp_path, ['--get_thresholds=True', '--label_mode=LR', f'--SAVE_PATH={save}/', '--profile=v2',
+                        '--class_balance=.3'] + _write_pipeline_inputs(tmp_path))
+
+    config = json.loads((save / 'run_config_lr.json').read_text())
+    assert config['profile'] == 'v2' and config['profile_overrides'] == ['class_balance']
+    assert (config['lf_duplication'], config['lf_polarity'], config['override_mode']) == ('dedupe', 'abstain', 'vote')
+    assert config['hint_splits'] == ['train', 'valid'] and config['class_balance'] == [.3, .3, .3]
+    assert config['n_hint_cols'] == 1
+    dedupe = lf_column_names(dedupe_lfs=True)
+    assert list(pd.read_csv(save / 'phase1_lr.csv').columns[1:1 + len(dedupe)]) == dedupe
 
 
 LR_OUTPUTS = ['lf_each_thresh.csv', 'phase1_lr.csv', 'phase2_lr.csv', 'phase3_lr.csv', 'combined_eval_lr.csv']
