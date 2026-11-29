@@ -18,14 +18,18 @@
 #   SAVE_PATH        working folder for intermediate and final outputs
 #   NCBI_API_KEY, NCBI_EMAIL                     pubmed stage
 #   LLM_BASE_URL (http://localhost:8000/v1), LLM_MODEL (Qwen/Qwen3.8-27B), LLM_BACKEND (vllm)   pubmed stage;
-#     start the local server first with llm_prediction_on_pubmed/serve_local_llm.sh, or set
-#     LLM_BACKEND=openai|azure with OPENAI_API_KEY / AZURE_OPENAI_* (see llm_prediction_on_pubmed/README.md)
+#     LLM_BACKEND=vllm|openai, with OPENAI_API_KEY for openai. For vllm, start the local server first
+#     with llm_prediction_on_pubmed/serve_local_llm.sh (see llm_prediction_on_pubmed/README.md)
 #   SERPAPI_API_KEY                              news stage
 #   EMBED_GPU_IDS (0), EMBED_WORKERS (1), LINK_GPU_IDS (0), LINK_WORKERS (1)    linkage stage
 #   AS_OF_DATE (YYYY-MM-DD, default today)       linkage stage; pass it for a reproducible release
 #   TICKERS_PATH (stock_price/tickers.csv)       stocks stage
-#   labels stage: HINT_PATH, CTO_GOLD_PATH, LABELS_AND_TICKERS_PATH, STUDIES_WITH_NEWS_PATH are required;
-#     GPT_PATH and LINKAGE_PATH default to the pubmed and linkage outputs under SAVE_PATH;
+#   labels stage: HINT_PATH (the data/ folder of the TOP repository) and CTO_GOLD_PATH are required;
+#     GPT_PATH, LINKAGE_PATH and STUDIES_WITH_NEWS_PATH default to the pubmed, linkage and news outputs
+#     under SAVE_PATH. The stock price and amendments labeling functions read the stocks and amendments
+#     outputs (SAVE_PATH/stock_labels.csv, SAVE_PATH/amendment_counts.csv) unless LABELS_AND_TICKERS_PATH
+#     is set; set it to the hand-merged release file to reproduce the released labels.
+#     PROFILE (release) is passed as --profile; v2 bundles the opt-in label options (labeling/README.md).
 #     LABEL_MODES (RF) is a space-separated list, e.g. "RF DP"; SKIP_LIST is passed to lfs.py if set.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -78,7 +82,7 @@ stage_news() {
     need DATA_PATH SAVE_PATH SERPAPI_API_KEY
     # The sentiment model is the script default, whose lowercase labels the LF mapping expects.
     for mode in get_news process_news; do
-        python news_headlines/get_news.py --mode "$mode" --CTTI_PATH "$DATA_PATH" \
+        python news_headlines/get_news.py --mode "$mode" --data_path "$DATA_PATH" \
             --SAVE_NEWS_LOG_PATH "$SAVE_PATH/news_headlines/news_logs/" \
             --SAVE_STUDY_NEWS_PATH "$SAVE_PATH/news_headlines/news_lfs.csv"
     done
@@ -86,27 +90,44 @@ stage_news() {
 
 stage_stocks() {
     need DATA_PATH SAVE_PATH
-    python stock_price/get_stocks.py --CTTI_PATH "$DATA_PATH" --TICKERS_PATH "${TICKERS_PATH:-stock_price/tickers.csv}" \
+    python stock_price/get_stocks.py --data_path "$DATA_PATH" --TICKERS_PATH "${TICKERS_PATH:-stock_price/tickers.csv}" \
         --SAVE_STOCKS_PATH "$SAVE_PATH/stock_data.csv.zip" --SAVE_STOCKS_SLOPES_PATH "$SAVE_PATH/stock_labels.csv"
 }
 
 stage_amendments() {
     need DATA_PATH SAVE_PATH
-    python stock_price/scrape_amendments.py --CTTI_PATH "$DATA_PATH" --SAVE_PATH "$SAVE_PATH/amendment_counts.csv" --years 2
+    python stock_price/scrape_amendments.py --data_path "$DATA_PATH" --SAVE_PATH "$SAVE_PATH/amendment_counts.csv" --years 2
 }
 
 stage_labels() {
-    need DATA_PATH SAVE_PATH HINT_PATH CTO_GOLD_PATH LABELS_AND_TICKERS_PATH STUDIES_WITH_NEWS_PATH
+    need DATA_PATH SAVE_PATH HINT_PATH CTO_GOLD_PATH
     local gpt="${GPT_PATH:-$SAVE_PATH/llm_predictions_on_pubmed/pubmed_gpt_outcomes.csv}"
     local linkage="${LINKAGE_PATH:-$SAVE_PATH/clinical_trial_linkage/trial_linkages/outcome_labels/Merged_all_trial_linkage_outcome_df__FDA_updated.csv}"
+    local news="${STUDIES_WITH_NEWS_PATH:-$SAVE_PATH/news_headlines/news_lfs.csv}"
     local thresholds="$SAVE_PATH/lf_each_thresh.csv" first=1
+    # The stock price and amendments functions read the hand-merged release file when
+    # LABELS_AND_TICKERS_PATH is set, else the stocks and amendments stage outputs. The amendments
+    # threshold is a quantile over the rows of the file read, so the routes can differ (labeling/README.md).
+    local -a side side_files
+    if [ -n "${LABELS_AND_TICKERS_PATH:-}" ]; then
+        side_files=("$LABELS_AND_TICKERS_PATH")
+        side=(--LABELS_AND_TICKERS_PATH="$LABELS_AND_TICKERS_PATH")
+    else
+        side_files=("$SAVE_PATH/stock_labels.csv" "$SAVE_PATH/amendment_counts.csv")
+        side=(--STOCK_PATH="${side_files[0]}" --AMENDMENTS_PATH="${side_files[1]}")
+    fi
+    for f in "$gpt" "$linkage" "$news" "${side_files[@]}"; do
+        [ -e "$f" ] || { echo "error: $f not found; run the stage that writes it or set its variable (see ./pipeline.sh)" >&2; exit 1; }
+    done
+    # lfs.py builds some AACT file names as data_path + name, so the folder needs its trailing slash.
     # The first mode tunes the per-phase LF thresholds; later modes reuse them.
     for mode in ${LABEL_MODES:-RF}; do
         python labeling/lfs.py --get_thresholds="$([ $first = 1 ] && echo True || echo False)" \
-            --LF_EACH_THRESH_PATH="$thresholds" --CTTI_PATH="$DATA_PATH" --HINT_PATH="$HINT_PATH" \
-            --LABELS_AND_TICKERS_PATH="$LABELS_AND_TICKERS_PATH" --GPT_PATH="$gpt" --LINKAGE_PATH="$linkage" \
-            --STUDIES_WITH_NEWS_PATH="$STUDIES_WITH_NEWS_PATH" --CTO_GOLD_PATH="$CTO_GOLD_PATH" \
-            --label_mode="$mode" --SAVE_PATH="$SAVE_PATH" ${SKIP_LIST:+--SKIP_LIST="$SKIP_LIST"}
+            --LF_EACH_THRESH_PATH="$thresholds" --data_path="${DATA_PATH%/}/" --HINT_PATH="$HINT_PATH" \
+            "${side[@]}" --GPT_PATH="$gpt" --LINKAGE_PATH="$linkage" \
+            --STUDIES_WITH_NEWS_PATH="$news" --CTO_GOLD_PATH="$CTO_GOLD_PATH" \
+            --label_mode="$mode" --profile="${PROFILE:-release}" --save_path="$SAVE_PATH" \
+            ${SKIP_LIST:+--SKIP_LIST="$SKIP_LIST"}
         first=0
     done
 }

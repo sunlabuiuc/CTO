@@ -31,11 +31,18 @@ Each module below turns one data source into weak trial outcome labels, called l
 ```bash
 ./pipeline.sh                                    # list stages and variables
 DATA_PATH=/data/ctti SAVE_PATH=/data/cto ./pipeline.sh linkage
-DATA_PATH=/data/ctti SAVE_PATH=/data/cto HINT_PATH=... CTO_GOLD_PATH=... \
-  LABELS_AND_TICKERS_PATH=... STUDIES_WITH_NEWS_PATH=... LABEL_MODES="RF DP" ./pipeline.sh labels
+git clone https://github.com/futianfan/clinical-trial-outcome-prediction   # TOP labels, for HINT_PATH
+# labels from the earlier stages' outputs under SAVE_PATH
+DATA_PATH=/data/ctti SAVE_PATH=/data/cto HINT_PATH=clinical-trial-outcome-prediction/data/ \
+  CTO_GOLD_PATH=cto_gold_labels.csv LABEL_MODES="RF DP" ./pipeline.sh labels
+# the release route: stock slopes and amendment counts from the hand-merged file
+DATA_PATH=/data/ctti SAVE_PATH=/data/cto HINT_PATH=clinical-trial-outcome-prediction/data/ \
+  CTO_GOLD_PATH=cto_gold_labels.csv LABELS_AND_TICKERS_PATH=labels_and_tickers.csv ./pipeline.sh labels
 ```
 
-With no flags, every script reproduces the released labels. Options that change labels (for example `lfs.py --lf_polarity abstain` or `extract_outcome_from_trial_linkage.py --censoring_window per_phase`) are opt-in and recorded in `run_config_<mode>.json` next to the labels.
+The labels stage reads the pubmed, linkage, news, stocks and amendments outputs under `SAVE_PATH`; `GPT_PATH`, `LINKAGE_PATH` and `STUDIES_WITH_NEWS_PATH` point it elsewhere. Setting `LABELS_AND_TICKERS_PATH` replaces the stocks and amendments outputs with the hand-merged file the released labels were built from. The two routes can give different amendments votes, as [labeling/README.md](./labeling/README.md) explains. `PROFILE` (default `release`) is passed to `lfs.py --profile`.
+
+With no flags, every script reproduces the released labels, and the labels stage does so on the release route. Options that change labels (for example `PROFILE=v2`, `lfs.py --lf_polarity abstain` or `extract_outcome_from_trial_linkage.py --censoring_window per_phase`) are opt-in and recorded in `run_config_<mode>.json` next to the labels.
 
 ## Tests
 
