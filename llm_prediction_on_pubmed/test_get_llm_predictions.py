@@ -246,7 +246,7 @@ def test_cli_vllm_backend_uses_the_local_server(tmp_path, monkeypatch, fake_open
     _run_cli(monkeypatch, ['--save_path', str(tmp_path), '--base_url', 'http://gpu-box:8000/v1',
                            '--nct_ids', str(ids_file), '--seed', '7', '--max_tokens', '2048'])
     [(kind, kwargs, client)] = fake_openai
-    assert (kind, kwargs) == ('openai', {'base_url': 'http://gpu-box:8000/v1', 'api_key': 'EMPTY'})
+    assert (kind, kwargs) == ('openai', {'base_url': 'http://gpu-box:8000/v1', 'api_key': 'EMPTY', 'timeout': 10800})
     [call] = client.calls                                 # --nct_ids overrides the update list
     assert call['model'] == 'Qwen/Qwen3.8-27B' and call['seed'] == 7 and call['max_tokens'] == 2048
     assert call['extra_body']['chat_template_kwargs'] == {'enable_thinking': True}   # thinking is on by default
@@ -301,9 +301,10 @@ def test_reasoning_text_reads_either_field_name():
 
 def test_cli_reasoning_effort_and_no_thinking(tmp_path, monkeypatch, fake_openai):
     _cli_layout(tmp_path)
-    _run_cli(monkeypatch, ['--save_path', str(tmp_path), '--reasoning_effort', 'medium'])
+    _run_cli(monkeypatch, ['--save_path', str(tmp_path), '--reasoning_effort', 'medium', '--timeout', '60'])
     _run_cli(monkeypatch, ['--save_path', str(tmp_path), '--no-thinking'])
     first, second = (client.calls[0] for _, _, client in fake_openai)
     assert first['extra_body']['chat_template_kwargs'] == {'enable_thinking': True, 'reasoning_effort': 'medium'}
     assert second['extra_body']['chat_template_kwargs'] == {'enable_thinking': False}
     assert second['temperature'] == 0.7
+    assert fake_openai[0][1]['timeout'] == 60 and fake_openai[1][1]['timeout'] == 10800

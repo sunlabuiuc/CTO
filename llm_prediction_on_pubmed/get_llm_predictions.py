@@ -277,6 +277,8 @@ def build_parser():
     parser.add_argument('--seed', type=int, default=0, help='vllm backend: per-request sampling seed')
     parser.add_argument('--json_mode', action=argparse.BooleanOptionalAction, default=True,
                         help='vllm backend: constrain the answer to valid JSON (default on)')
+    parser.add_argument('--timeout', type=float, default=3 * 3600,
+                        help='vllm backend: seconds to wait for one reply, queueing included (default 3 hours)')
     parser.add_argument('--concurrency', type=int, default=None,
                         help='Requests in flight (default 64 for vllm, 1 for the hosted backends)')
     parser.add_argument('--nct_ids', type=str, default=None,
@@ -292,7 +294,9 @@ def make_client(args):
     """(client, model_name) for the chosen backend. Keys come from the environment only."""
     from openai import OpenAI, AzureOpenAI
     if args.backend == 'vllm':
-        return OpenAI(base_url=args.base_url, api_key=os.getenv('LLM_API_KEY', 'EMPTY')), \
+        # A thinking reply on a busy GPU can take far longer than the SDK's 10-minute default, and a
+        # timed-out request is retried from scratch, so the local backend waits up to --timeout.
+        return OpenAI(base_url=args.base_url, api_key=os.getenv('LLM_API_KEY', 'EMPTY'), timeout=args.timeout), \
             args.model or DEFAULT_MODEL['vllm']
     if args.backend == 'azure':
         deployment = os.getenv('AZURE_OPENAI_DEPLOYMENT')
