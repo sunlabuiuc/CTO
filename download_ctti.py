@@ -2,6 +2,10 @@
 
 Opens the AACT pipe-files page in headless Chrome, reads the newest archive's URL from the file
 dropdown and saves the archive as <save_path>/CTTI_new.zip. Needs selenium and a Chrome install.
+
+AACT has since retired that page (it answers 404) and lists its snapshots only to signed-in users, so the
+lookup no longer finds an archive. With --url the script skips the browser and downloads the given archive
+over plain HTTP: sign in on the AACT site, copy the link of the newest flat-file snapshot and pass it.
 """
 import argparse
 import os
@@ -53,9 +57,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--save_path', default='./downloads',
                         help='folder to save CTTI_new.zip into (created if missing)')
+    parser.add_argument('--url', default=None,
+                        help='archive URL to download directly, without a browser (copy it from the AACT '
+                             'snapshot list after signing in); default looks it up on the pipe-files page')
     args = parser.parse_args()
 
     os.makedirs(args.save_path, exist_ok=True)
+    if args.url:
+        download_archive(args.url, args.save_path)
+        return
     driver = make_driver(args.save_path)
     try:
         url = find_newest_archive_url(driver)

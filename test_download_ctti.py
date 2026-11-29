@@ -182,3 +182,23 @@ def test_module_imports_without_selenium(monkeypatch):
     import download_ctti
 
     assert download_ctti.OUTPUT_NAME == 'CTTI_new.zip'
+
+
+def test_url_flag_downloads_that_archive_without_a_browser(tmp_path, monkeypatch, capsys, fake_urlretrieve):
+    monkeypatch.setitem(sys.modules, 'selenium', None)  # any browser import would now fail
+    save_path = str(tmp_path / 'ctti')
+
+    run_script(monkeypatch, '--save_path', save_path, '--url', OLDER_URL)
+
+    expected = os.path.join(save_path, 'CTTI_new.zip')
+    assert fake_urlretrieve == [(OLDER_URL, expected)]
+    assert (tmp_path / 'ctti' / 'CTTI_new.zip').read_text() == 'zip bytes'
+    assert capsys.readouterr().out == f'Downloading url: {OLDER_URL}\nSaved to {expected}\n'
+
+
+def test_url_flag_is_off_by_default(tmp_path, monkeypatch, fake_selenium, fake_urlretrieve):
+    run_script(monkeypatch, '--save_path', str(tmp_path))
+
+    # Without --url the archive is still looked up in the browser.
+    assert len(fake_selenium.instances) == 1
+    assert fake_urlretrieve == [(NEWEST_URL, os.path.join(str(tmp_path), 'CTTI_new.zip'))]
