@@ -24,6 +24,7 @@ class _FakeClient:
     def __init__(self, replies):
         self.replies = list(replies)
         self.calls = []
+        self.reasoning = None
         self.chat = types.SimpleNamespace(completions=types.SimpleNamespace(create=self._create))
 
     def _create(self, **kwargs):
@@ -31,7 +32,7 @@ class _FakeClient:
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
-        message = types.SimpleNamespace(content=reply)
+        message = types.SimpleNamespace(content=reply, reasoning=self.reasoning)
         return types.SimpleNamespace(choices=[types.SimpleNamespace(message=message)])
 
 
@@ -248,12 +249,13 @@ def test_cli_vllm_backend_uses_the_local_server(tmp_path, monkeypatch, fake_open
     assert (kind, kwargs) == ('openai', {'base_url': 'http://gpu-box:8000/v1', 'api_key': 'EMPTY'})
     [call] = client.calls                                 # --nct_ids overrides the update list
     assert call['model'] == 'Qwen/Qwen3.8-27B' and call['seed'] == 7 and call['max_tokens'] == 2048
-    assert call['extra_body']['chat_template_kwargs'] == {'enable_thinking': False}
+    assert call['extra_body']['chat_template_kwargs'] == {'enable_thinking': True}   # thinking is on by default
+    assert call['temperature'] == 1.0
     assert os.listdir(save_path) == ['NCT001_gpt_response.json']
     with open(tmp_path / 'llm_predictions_on_pubmed' / 'llm_run_config.json') as f:
         config = json.load(f)
     assert config['backend'] == 'vllm' and config['model'] == 'Qwen/Qwen3.8-27B'
-    assert config['served_models'] == ['Qwen/Qwen3.8-27B'] and config['thinking'] is False
+    assert config['served_models'] == ['Qwen/Qwen3.8-27B'] and config['thinking'] is True
     assert config['request_options']['seed'] == 7 and config['nct_ids'] == str(ids_file)
 
 
@@ -268,3 +270,40 @@ def test_read_nct_ids_from_csv_or_text(tmp_path):
     (tmp_path / 'ids.txt').write_text('NCT3\n\nNCT4\n')
     assert get_llm_predictions.read_nct_ids(str(tmp_path / 'ids.csv')) == ['NCT1', 'NCT2']
     assert get_llm_predictions.read_nct_ids(str(tmp_path / 'ids.txt')) == ['NCT3', 'NCT4']
+
+
+def test_thinking_is_the_default_and_reasoning_effort_reaches_the_template():
+    default = get_llm_predictions.request_options('vllm')
+    assert default['extra_body']['chat_template_kwargs'] == {'enable_thinking': True}
+    medium = get_llm_predictions.request_options('vllm', reasoning_effort='medium')
+    assert medium['extra_body']['chat_template_kwargs'] == {'enable_thinking': True, 'reasoning_effort': 'medium'}
+    off = get_llm_predictions.request_options('vllm', thinking=False, reasoning_effort='low')
+    assert off['extra_body']['chat_template_kwargs'] == {'enable_thinking': False}
+
+
+def test_reasoning_is_saved_beside_the_reply(tmp_path):
+    top2, save_path = _layout(tmp_path, [_row('NCT001'), _row('NCT002')])
+    client = _FakeClient(['{"outcome": "success"}', '{"outcome": "fail"}'])
+    client.reasoning = '  The primary endpoint p-value is 0.01, so the trial met it.  '
+    get_llm_predictions.main(top2, save_path, 'm', client, upd_nct=None)
+    assert sorted(os.listdir(save_path)) == ['NCT001_gpt_reasoning.txt', 'NCT001_gpt_response.json',
+                                             'NCT002_gpt_reasoning.txt', 'NCT002_gpt_response.json']
+    with open(os.path.join(save_path, 'NCT001_gpt_reasoning.txt')) as f:
+        assert f.read() == 'The primary endpoint p-value is 0.01, so the trial met it.'
+
+
+def test_reasoning_text_reads_either_field_name():
+    assert get_llm_predictions.reasoning_text(types.SimpleNamespace(content='x', reasoning=' r ')) == 'r'
+    msg = types.SimpleNamespace(content='x', model_extra={'reasoning_content': 'rc'})
+    assert get_llm_predictions.reasoning_text(msg) == 'rc'
+    assert get_llm_predictions.reasoning_text(types.SimpleNamespace(content='x')) == ''
+
+
+def test_cli_reasoning_effort_and_no_thinking(tmp_path, monkeypatch, fake_openai):
+    _cli_layout(tmp_path)
+    _run_cli(monkeypatch, ['--save_path', str(tmp_path), '--reasoning_effort', 'medium'])
+    _run_cli(monkeypatch, ['--save_path', str(tmp_path), '--no-thinking'])
+    first, second = (client.calls[0] for _, _, client in fake_openai)
+    assert first['extra_body']['chat_template_kwargs'] == {'enable_thinking': True, 'reasoning_effort': 'medium'}
+    assert second['extra_body']['chat_template_kwargs'] == {'enable_thinking': False}
+    assert second['temperature'] == 0.7

@@ -56,7 +56,7 @@ bash llm_prediction_on_pubmed/serve_local_llm.sh                 # Qwen/Qwen3.8-
 python llm_prediction_on_pubmed/get_llm_predictions.py --save_path <save_path>
 ```
 
-`serve_local_llm.sh` takes `MODEL`, `REVISION` (pin it for a release), `GPUS`, `TP`, `DP` (copies of the model, e.g. `GPUS=0,1,2,3,4,5,6,7 DP=4`) and `PORT`. The script uses the model card's sampling settings for Qwen3.8 with thinking off; `--thinking` turns it on, `--model` picks another served model, `--concurrency` (default 64) sets the requests in flight, `--seed` (default 0) fixes sampling, and `--json_mode` (default on) constrains the answer to valid JSON. `--backend openai` or `--backend azure` (or the old `--azure`) uses the hosted APIs with the original temperature of 0.2.
+`serve_local_llm.sh` takes `MODEL`, `REVISION` (pin it for a release), `GPUS`, `TP`, `DP` (copies of the model, e.g. `GPUS=0,1,2,3,4,5,6,7 DP=4`) and `PORT`. The script uses the model card's sampling settings for Qwen3.8 with thinking on (`--no-thinking` turns it off; `--reasoning_effort xhigh|medium|low` sets its depth, default the template's `xhigh`), and saves the model's reasoning beside each reply as `<nct_id>_gpt_reasoning.txt`; `--model` picks another served model, `--concurrency` (default 64) sets the requests in flight, `--seed` (default 0) fixes sampling, and `--json_mode` (default on) constrains the answer to valid JSON. `--backend openai` or `--backend azure` (or the old `--azure`) uses the hosted APIs with the original temperature of 0.2.
 
 To pilot a model on trials with human labels before a full run, restrict the run with `--nct_ids` and `--responses_dir`, then score it:
 

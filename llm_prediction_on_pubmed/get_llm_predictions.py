@@ -108,11 +108,16 @@ def build_prompt(row):
     return prompt.replace('[ABSTRACT]', abstract_string)
 
 
-def request_options(backend, thinking=False, temperature=None, max_tokens=None, seed=None, json_mode=False):
+REASONING_EFFORTS = ('xhigh', 'medium', 'low')
+
+
+def request_options(backend, thinking=True, temperature=None, max_tokens=None, seed=None, json_mode=False,
+                    reasoning_effort=None):
     """Keyword arguments for chat.completions.create, apart from model and messages.
 
-    vLLM takes the model-card sampling settings (top_k, min_p and the chat-template switch for
-    thinking go in extra_body); the hosted backends send only a temperature, as before."""
+    vLLM takes the model-card sampling settings (top_k, min_p and the chat-template switches for
+    thinking and reasoning effort go in extra_body); the hosted backends send only a temperature, as
+    before. reasoning_effort=None leaves the chat template's default (xhigh for Qwen3.8)."""
     if backend != 'vllm':
         options = {'temperature': HOSTED_TEMPERATURE if temperature is None else temperature}
         if max_tokens is not None:
@@ -131,6 +136,8 @@ def request_options(backend, thinking=False, temperature=None, max_tokens=None, 
             'chat_template_kwargs': {'enable_thinking': bool(thinking)},
         },
     }
+    if thinking and reasoning_effort is not None:
+        options['extra_body']['chat_template_kwargs']['reasoning_effort'] = reasoning_effort
     if max_tokens is not None:
         options['max_tokens'] = max_tokens
     if seed is not None:
@@ -138,6 +145,16 @@ def request_options(backend, thinking=False, temperature=None, max_tokens=None, 
     if json_mode:
         options['response_format'] = {'type': 'json_object'}
     return options
+
+
+def reasoning_text(message):
+    """The reasoning a vLLM server with a reasoning parser returns beside the answer, or ''."""
+    extra = getattr(message, 'model_extra', None) or {}
+    for name in ('reasoning', 'reasoning_content'):
+        value = getattr(message, name, None) or extra.get(name)
+        if value:
+            return str(value).strip()
+    return ''
 
 
 def answer_text(message):
@@ -150,17 +167,23 @@ def answer_text(message):
 
 
 def query_trial(llm, model_name, options, nct_id, prompt, save_path):
-    """Send one prompt and save the reply. Returns 'json', 'text', or None when the request failed."""
+    """Send one prompt and save the reply (and the model's reasoning, when it returns any, as
+    <nct_id>_gpt_reasoning.txt). Returns 'json', 'text', or None when the request failed."""
     try:
         completion = llm.chat.completions.create(
             model=model_name,
             messages=[{'role': 'user', 'content': prompt}],
             **options,
         )
-        response = answer_text(completion.choices[0].message)
+        message = completion.choices[0].message
+        response = answer_text(message)
+        reasoning = reasoning_text(message)
     except Exception as e:
         print('Error in:', nct_id, type(e).__name__, e)
         return None
+    if reasoning:
+        with open(os.path.join(save_path, f'{nct_id}_gpt_reasoning.txt'), 'w') as f:
+            f.write(reasoning)
     try:
         response_dict = json.loads(response)
     except Exception:
@@ -244,8 +267,10 @@ def build_parser():
                              'gpt-3.5-turbo for openai, $AZURE_OPENAI_DEPLOYMENT for azure)')
     parser.add_argument('--base_url', type=str, default=os.getenv('LLM_BASE_URL', DEFAULT_BASE_URL),
                         help='vllm backend: server URL (default $LLM_BASE_URL or http://localhost:8000/v1)')
-    parser.add_argument('--thinking', action=argparse.BooleanOptionalAction, default=False,
-                        help='vllm backend: let the model think before answering (default off)')
+    parser.add_argument('--thinking', action=argparse.BooleanOptionalAction, default=True,
+                        help='vllm backend: let the model think before answering (default on; --no-thinking to turn off)')
+    parser.add_argument('--reasoning_effort', choices=REASONING_EFFORTS, default=None,
+                        help='vllm backend with thinking: reasoning depth (default: the chat template default, xhigh for Qwen3.8)')
     parser.add_argument('--temperature', type=float, default=None,
                         help='Override the sampling temperature (model-card value for vllm, 0.2 otherwise)')
     parser.add_argument('--max_tokens', type=int, default=None, help='Cap on generated tokens per reply')
@@ -324,7 +349,8 @@ if __name__ == '__main__':
     print('Initializing LLM')
     llm, model_name = make_client(args)
     options = request_options(args.backend, thinking=args.thinking, temperature=args.temperature,
-                              max_tokens=args.max_tokens, seed=args.seed, json_mode=args.json_mode)
+                              max_tokens=args.max_tokens, seed=args.seed, json_mode=args.json_mode,
+                              reasoning_effort=args.reasoning_effort)
     served = None
     if args.backend == 'vllm':
         served = [m.id for m in llm.models.list().data]
