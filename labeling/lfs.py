@@ -200,18 +200,34 @@ def lf_status(path):
     df = reorder_columns(df, ['nct_id', 'lf'])
     return df
 
+#: Count columns lf_amendments accepts: the hand-merged labels_and_tickers.csv calls it
+#: amendment_counts, the amendments stage (stock_price/scrape_amendments.py) amendment_count.
+AMENDMENT_COUNT_COLUMNS = ('amendment_counts', 'amendment_count')
+
+
 def lf_amendments(path, quantile=.5):
-    """Success when a trial has more amendments than the `quantile`; `path` is the CSV with an
-    amendment_counts column (--LABELS_AND_TICKERS_PATH)."""
+    """Success when a trial has more amendments than the `quantile`. `path` is a CSV with nct_id and
+    one of AMENDMENT_COUNT_COLUMNS: the amendments stage output (--AMENDMENTS_PATH) or the
+    hand-merged file (--LABELS_AND_TICKERS_PATH).
+
+    The threshold is a quantile over the rows of `path`, not over trials. The hand-merged file has
+    one row per (trial, sponsor with a ticker), so a trial with two such sponsors counts twice there
+    and once in the stage output, and the two files can give different thresholds."""
     df = pd.read_csv(path, low_memory=False)
-    df.dropna(subset=['amendment_counts'], inplace=True)
-    df['lf'] = df['amendment_counts'] > df['amendment_counts'].quantile(quantile)
+    present = [c for c in AMENDMENT_COUNT_COLUMNS if c in df.columns]
+    if len(present) != 1:
+        raise ValueError(f'{path} needs exactly one of the columns {AMENDMENT_COUNT_COLUMNS}, found {present}')
+    col = present[0]
+    df.dropna(subset=[col], inplace=True)
+    df['lf'] = df[col] > df[col].quantile(quantile)
     df['lf'] = df['lf'].fillna(-1).astype('int')
     df = reorder_columns(df, ['nct_id', 'lf'])
     return df
 
 def lf_stock_price(path):
-    """Success when the sponsor's stock-price trend (moving-average slope, Slope column) is positive."""
+    """Success when the sponsor's stock-price trend (moving-average slope, Slope column) is positive.
+    `path` is the stocks stage output (--STOCK_PATH, stock_labels.csv from stock_price/get_stocks.py)
+    or the hand-merged file (--LABELS_AND_TICKERS_PATH)."""
     df = pd.read_csv(path, low_memory=False)
     df.dropna(subset=['Slope'], inplace=True)
     df['lf'] = df['Slope'] > 0
@@ -346,15 +362,22 @@ CTTI_QUANTILE_LFS = {
 THRESHOLD_LFS = list(CTTI_QUANTILE_LFS) + ['amendments']
 
 
+def side_input_paths(labels_and_tickers_path, stock_path=None, amendments_path=None):
+    """(file lf_stock_price reads, file lf_amendments reads). A stage output that is given
+    (--STOCK_PATH, --AMENDMENTS_PATH) replaces the hand-merged --LABELS_AND_TICKERS_PATH for its
+    function; without them both functions read the hand-merged file, as in the release."""
+    return stock_path or labels_and_tickers_path, amendments_path or labels_and_tickers_path
+
+
 def get_lfs_by_name(func_name, quantile,
                     path,
-                    LABELS_AND_TICKERS_PATH):
+                    amendments_path):
     """Run the labeling function named in the threshold table at `quantile`. CTTI functions read
-    `path`; amendments reads LABELS_AND_TICKERS_PATH; pvalues has no threshold and ignores `quantile`."""
+    `path`; amendments reads `amendments_path`; pvalues has no threshold and ignores `quantile`."""
     if func_name in CTTI_QUANTILE_LFS:
         return CTTI_QUANTILE_LFS[func_name](path=path, quantile=quantile)
     if func_name == 'amendments':
-        return lf_amendments(quantile=quantile, path=LABELS_AND_TICKERS_PATH)
+        return lf_amendments(quantile=quantile, path=amendments_path)
     if func_name == 'pvalues':
         return lf_pvalues(path=path)
     raise ValueError(f'unknown labeling function {func_name!r} in the threshold table; '
@@ -411,18 +434,22 @@ def get_lfs(lf_each_thresh_path,
             skip_list=None,
             dedupe_lfs=False,
             hint_splits=HINT_SPLITS_LEGACY,
-            lf_polarity='legacy'):
+            lf_polarity='legacy',
+            STOCK_PATH=None,
+            AMENDMENTS_PATH=None):
     """One vote matrix per phase: nct_id, then one column per labeling function (-1 where a function
     has no vote on a trial). The fixed functions come first (lf_column_names), then the
     threshold-selected ones for that phase. no_hint=True uses the median for every threshold-selected
-    function instead of its tuned quantile."""
+    function instead of its tuned quantile. STOCK_PATH and AMENDMENTS_PATH, when given, replace
+    LABELS_AND_TICKERS_PATH for the stock price and amendments functions (side_input_paths)."""
     lf_thresh_df = select_best_thresholds(lf_each_thresh_path)
+    stock_path, amendments_path = side_input_paths(LABELS_AND_TICKERS_PATH, STOCK_PATH, AMENDMENTS_PATH)
 
     status_lf = lf_status(path=path).iloc[:,:2] # only keep nct_id and lf
     hint_lf = hint_train_lf(path=HINT_PATH, splits=hint_splits).iloc[:,:2] # only keep nct_id and lf
     gpt_lf = lf_gpt(path=GPT_PATH, polarity=lf_polarity).iloc[:,:2] # only keep nct_id and lf
     linkage_lf = lf_linkage(path=LINKAGE_PATH, polarity=lf_polarity).iloc[:,:2] # only keep nct_id and lf
-    stock_price_lf = lf_stock_price(path=LABELS_AND_TICKERS_PATH).iloc[:,:2] # only keep nct_id and lf
+    stock_price_lf = lf_stock_price(path=stock_path).iloc[:,:2] # only keep nct_id and lf
     results_reported_lf = lf_results_reported(path=path, polarity=lf_polarity).iloc[:,:2] # only keep nct_id and lf
     new_headlines_lf = lf_news_headlines(path=STUDIES_WITH_NEWS_PATH).iloc[:,:2]
     pvalues_lf = lf_pvalues(path=path).iloc[:,:2]
@@ -462,7 +489,7 @@ def get_lfs(lf_each_thresh_path,
             else:
                 quantile = float(row['quantile'])
             print("lf", row['lf'], "phase", row['phase'], "quantile", quantile)
-            lf = get_lfs_by_name(row['lf'], quantile, path=path, LABELS_AND_TICKERS_PATH=LABELS_AND_TICKERS_PATH)
+            lf = get_lfs_by_name(row['lf'], quantile, path=path, amendments_path=amendments_path)
             phase_lfs.append(lf.iloc[:,:2]) # only keep nct_id and lf
 
             # a name already present (as a substring) gets a numeric suffix, e.g. pvalues -> pvalues2
@@ -488,9 +515,10 @@ def get_lfs(lf_each_thresh_path,
     return phase_dfs
 
 
-def compute_lf_thresholds(hint, study_df, ctti_path, labels_and_tickers_path, quantile_list=QUANTILE_GRID):
+def compute_lf_thresholds(hint, study_df, ctti_path, amendments_path, quantile_list=QUANTILE_GRID):
     """The lf_each_thresh table: every threshold labeling function (THRESHOLD_LFS) at every candidate
-    quantile, scored per phase against the TOP labels in `hint`.
+    quantile, scored per phase against the TOP labels in `hint`. The CTTI functions read `ctti_path`
+    and amendments reads `amendments_path`.
 
     Each row holds the vote counts on the TOP trials of the phase, the share of success votes, the
     coverage over all `study_df` trials of the phase, and accuracy and Cohen's kappa against TOP. A
@@ -499,7 +527,7 @@ def compute_lf_thresholds(hint, study_df, ctti_path, labels_and_tickers_path, qu
     leading space."""
     output = []
     for quantile in tqdm(quantile_list):
-        funcs_all = [get_lfs_by_name(name, quantile, path=ctti_path, LABELS_AND_TICKERS_PATH=labels_and_tickers_path)
+        funcs_all = [get_lfs_by_name(name, quantile, path=ctti_path, amendments_path=amendments_path)
                      for name in THRESHOLD_LFS]
 
         for name, lf_df in zip(THRESHOLD_LFS, funcs_all):
@@ -583,7 +611,17 @@ def build_parser():
     parser.add_argument('--GPT_PATH', type=str, default='../llm_prediction_on_pubmed/pubmed_gpt_outcomes.csv')
     parser.add_argument('--LINKAGE_PATH', type=str, default='../clinical_trial_linkage/Merged_(ALL)_trial_linkage_outcome_df_FDA_updated.csv')
     parser.add_argument('--LABELS_AND_TICKERS_PATH', type=str, default='../stock_price/labels_and_tickers.csv',
-                        help='CSV with nct_id, Slope (stock price) and amendment_counts columns.')
+                        help='Release route: the hand-merged CSV with nct_id, Slope (stock price) and '
+                             'amendment_counts columns. The stock price and amendments functions read it '
+                             'unless --STOCK_PATH or --AMENDMENTS_PATH is given.')
+    parser.add_argument('--STOCK_PATH', type=str, default=None,
+                        help='Stocks stage output (stock_labels.csv with nct_id and Slope). When given, the '
+                             'stock price function reads it instead of --LABELS_AND_TICKERS_PATH.')
+    parser.add_argument('--AMENDMENTS_PATH', type=str, default=None,
+                        help='Amendments stage output (amendment_counts.csv with nct_id and amendment_count). '
+                             'When given, the amendments function reads it instead of '
+                             '--LABELS_AND_TICKERS_PATH. Its threshold is a quantile over the rows of the file '
+                             'it reads, so the two routes can give different labels.')
     parser.add_argument('--STUDIES_WITH_NEWS_PATH', type=str, default='../news_headlines/studies_with_news.csv')
     parser.add_argument('--CTO_GOLD_PATH', type=str, default=None,
                         help='Required. CTO gold labels (nct_id, labels, phase): held out of threshold '
@@ -661,8 +699,9 @@ if __name__=='__main__':
     hint = hint[~hint['nct_id'].isin(set(cto_gold['nct_id']))]
     print('hint', hint['lf'].value_counts())
 
+    stock_path, amendments_path = side_input_paths(args.LABELS_AND_TICKERS_PATH, args.STOCK_PATH, args.AMENDMENTS_PATH)
     if args.get_thresholds:
-        lf_each_thresh = compute_lf_thresholds(hint, study_df, args.CTTI_PATH, args.LABELS_AND_TICKERS_PATH)
+        lf_each_thresh = compute_lf_thresholds(hint, study_df, args.CTTI_PATH, amendments_path)
         lf_each_thresh.to_csv(args.LF_EACH_THRESH_PATH, index=False)
 
     # ==== load best thresholds ====
@@ -678,7 +717,9 @@ if __name__=='__main__':
                                  skip_list=args.SKIP_LIST,
                                  dedupe_lfs=(args.lf_duplication == 'dedupe'),
                                  hint_splits=hint_splits,
-                                 lf_polarity=args.lf_polarity)
+                                 lf_polarity=args.lf_polarity,
+                                 STOCK_PATH=args.STOCK_PATH,
+                                 AMENDMENTS_PATH=args.AMENDMENTS_PATH)
 
     # How many leading columns are the hint labeling function. RF/SVM/LR slice these off to build the
     # feature matrix and use the first of them as the supervision target, so the count has to follow
@@ -815,7 +856,11 @@ if __name__=='__main__':
         'cto_gold_path': args.CTO_GOLD_PATH,
         'hint_path': args.HINT_PATH,
         'gpt_path': args.GPT_PATH,
-        'labels_and_tickers_path': args.LABELS_AND_TICKERS_PATH,
+        # None when --STOCK_PATH and --AMENDMENTS_PATH together replaced the hand-merged file.
+        'labels_and_tickers_path': (args.LABELS_AND_TICKERS_PATH
+                                    if args.LABELS_AND_TICKERS_PATH in (stock_path, amendments_path) else None),
+        'stock_path': stock_path,
+        'amendments_path': amendments_path,
         'studies_with_news_path': args.STUDIES_WITH_NEWS_PATH,
         'lf_each_thresh_path': args.LF_EACH_THRESH_PATH,
         'written_utc': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
