@@ -5,7 +5,8 @@ The default backend is a local Hugging Face model behind vLLM's OpenAI-compatibl
     bash serve_local_llm.sh                      # vllm serve Qwen/Qwen3.8-27B on localhost:8000
     python get_llm_predictions.py --save_path <SAVE_PATH>
 
-`--backend openai` / `--backend azure` keep the hosted OpenAI options. Each reply is saved as
+`--base_url` points at any other OpenAI-compatible server, and `--backend openai` uses the hosted
+OpenAI API with OPENAI_API_KEY. Each reply is saved as
 <nct_id>_gpt_response.json (or .txt when it is not valid JSON) under
 <SAVE_PATH>/llm_predictions_on_pubmed/gpt_responses, and the settings of the run are written to
 llm_run_config.json next to that folder.
@@ -79,12 +80,12 @@ Here is the list of PubMed abstracts in the format of Metadata followed by Abstr
 Begin!
 """
 
-BACKENDS = ('vllm', 'openai', 'azure')
+BACKENDS = ('vllm', 'openai')
 DEFAULT_MODEL = {'vllm': 'Qwen/Qwen3.8-27B', 'openai': 'gpt-3.5-turbo'}
 DEFAULT_BASE_URL = 'http://localhost:8000/v1'
 
 # Sampling settings from the Qwen3.8 model card, for thinking and non-thinking (instruct) mode.
-# The hosted backends keep the original temperature of 0.2.
+# The openai backend keeps the original temperature of 0.2.
 LOCAL_SAMPLING = {
     True: {'temperature': 1.0, 'top_p': 0.95, 'presence_penalty': 0.0, 'top_k': 20, 'min_p': 0.0},
     False: {'temperature': 0.7, 'top_p': 0.8, 'presence_penalty': 1.5, 'top_k': 20, 'min_p': 0.0},
@@ -116,7 +117,7 @@ def request_options(backend, thinking=True, temperature=None, max_tokens=None, s
     """Keyword arguments for chat.completions.create, apart from model and messages.
 
     vLLM takes the model-card sampling settings (top_k, min_p and the chat-template switches for
-    thinking and reasoning effort go in extra_body); the hosted backends send only a temperature, as
+    thinking and reasoning effort go in extra_body); the openai backend sends only a temperature, as
     before. reasoning_effort=None leaves the chat template's default (xhigh for Qwen3.8)."""
     if backend != 'vllm':
         options = {'temperature': HOSTED_TEMPERATURE if temperature is None else temperature}
@@ -196,12 +197,12 @@ def query_trial(llm, model_name, options, nct_id, prompt, save_path):
     return 'json'
 
 
-def main(top_2_pubmed_path, save_path, model_name, llm, upd_nct=None, dev=False, azure=False,
+def main(top_2_pubmed_path, save_path, model_name, llm, upd_nct=None, dev=False,
          temperature=HOSTED_TEMPERATURE, options=None, concurrency=1):
     """Query the LLM for every trial in upd_nct (every trial when upd_nct is None) that has at least
     one top-2 abstract, with up to `concurrency` requests in flight. dev sends at most 10 requests.
     options overrides the request settings (see request_options); otherwise only `temperature` is
-    sent. azure is accepted for backward compatibility and unused."""
+    sent."""
     pubmed_df = pd.read_csv(top_2_pubmed_path)
     print('length of pubmed_df:', len(pubmed_df))
     pubmed_df = pubmed_df.fillna('')
@@ -260,11 +261,10 @@ def build_parser():
     parser.add_argument('--save_path', type=str, default=None, help='Path to save the LLM decisions')
     parser.add_argument('--backend', choices=BACKENDS, default='vllm',
                         help='vllm (default): a local model behind an OpenAI-compatible server; '
-                             'openai: OPENAI_API_KEY; azure: AZURE_OPENAI_* variables')
-    parser.add_argument('--azure', action='store_true', help='Same as --backend azure (kept for old scripts)')
+                             'openai: the hosted OpenAI API with OPENAI_API_KEY')
     parser.add_argument('--model', type=str, default=None,
                         help='Model name as the server knows it (default Qwen/Qwen3.8-27B for vllm, '
-                             'gpt-3.5-turbo for openai, $AZURE_OPENAI_DEPLOYMENT for azure)')
+                             'gpt-3.5-turbo for openai)')
     parser.add_argument('--base_url', type=str, default=os.getenv('LLM_BASE_URL', DEFAULT_BASE_URL),
                         help='vllm backend: server URL (default $LLM_BASE_URL or http://localhost:8000/v1)')
     parser.add_argument('--thinking', action=argparse.BooleanOptionalAction, default=True,
@@ -280,7 +280,7 @@ def build_parser():
     parser.add_argument('--timeout', type=float, default=3 * 3600,
                         help='vllm backend: seconds to wait for one reply, queueing included (default 3 hours)')
     parser.add_argument('--concurrency', type=int, default=None,
-                        help='Requests in flight (default 64 for vllm, 1 for the hosted backends)')
+                        help='Requests in flight (default 64 for vllm, 1 for openai)')
     parser.add_argument('--nct_ids', type=str, default=None,
                         help='Only these trials: a CSV with an nct_id column or a text file of ids. '
                              'Default: updated_new_nct_id.npy if present, else every trial.')
@@ -292,19 +292,12 @@ def build_parser():
 
 def make_client(args):
     """(client, model_name) for the chosen backend. Keys come from the environment only."""
-    from openai import OpenAI, AzureOpenAI
+    from openai import OpenAI
     if args.backend == 'vllm':
         # A thinking reply on a busy GPU can take far longer than the SDK's 10-minute default, and a
         # timed-out request is retried from scratch, so the local backend waits up to --timeout.
         return OpenAI(base_url=args.base_url, api_key=os.getenv('LLM_API_KEY', 'EMPTY'), timeout=args.timeout), \
             args.model or DEFAULT_MODEL['vllm']
-    if args.backend == 'azure':
-        deployment = os.getenv('AZURE_OPENAI_DEPLOYMENT')
-        client = AzureOpenAI(api_key=os.getenv('AZURE_OPENAI_API_KEY'),
-                             azure_endpoint=os.getenv('OPENAI_API_BASE'),
-                             azure_deployment=deployment,
-                             api_version=os.getenv('OPENAI_API_VERSION'))
-        return client, args.model or deployment
     return OpenAI(api_key=os.getenv('OPENAI_API_KEY')), args.model or DEFAULT_MODEL['openai']
 
 
@@ -327,14 +320,10 @@ def write_run_config(path, args, model_name, options, served_models):
 
 if __name__ == '__main__':
     args = build_parser().parse_args()
-    if args.azure:
-        args.backend = 'azure'
     if args.save_path is None:
         raise ValueError('Please provide the path to save the LLM decisions')
     if args.backend == 'openai' and os.getenv('OPENAI_API_KEY') is None:
         raise ValueError('Please set the OPENAI_API_KEY')
-    if args.backend == 'azure' and os.getenv('AZURE_OPENAI_API_KEY') is None:
-        raise ValueError('Please set the AZURE_OPENAI_API_KEY')
     if args.concurrency is None:
         args.concurrency = 64 if args.backend == 'vllm' else 1
 

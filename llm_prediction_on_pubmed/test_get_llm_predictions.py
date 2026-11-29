@@ -119,12 +119,6 @@ def test_cli_requires_openai_key(tmp_path, monkeypatch):
         _run_cli(monkeypatch, ['--save_path', str(tmp_path), '--backend', 'openai'])
 
 
-def test_cli_requires_azure_key(tmp_path, monkeypatch):
-    monkeypatch.delenv('AZURE_OPENAI_API_KEY', raising=False)
-    with pytest.raises(ValueError, match='Please set the AZURE_OPENAI_API_KEY'):
-        _run_cli(monkeypatch, ['--save_path', str(tmp_path), '--azure'])
-
-
 def test_cli_requires_save_path(monkeypatch):
     monkeypatch.setenv('OPENAI_API_KEY', 'sk-test')
     with pytest.raises(ValueError, match='Please provide the path to save the LLM decisions'):
@@ -133,21 +127,18 @@ def test_cli_requires_save_path(monkeypatch):
 
 @pytest.fixture
 def fake_openai(monkeypatch):
-    """Fake openai module whose client classes record their constructor kwargs and reply with fixed JSON."""
+    """Fake openai module whose client class records its constructor kwargs and replies with fixed JSON."""
     made = []
 
-    def client_class(kind):
-        def make(**kwargs):
-            client = _FakeClient(['{"outcome": "success"}'] * 5)
-            served = [types.SimpleNamespace(id='Qwen/Qwen3.8-27B')]
-            client.models = types.SimpleNamespace(list=lambda: types.SimpleNamespace(data=served))
-            made.append((kind, kwargs, client))
-            return client
-        return make
+    def make(**kwargs):
+        client = _FakeClient(['{"outcome": "success"}'] * 5)
+        served = [types.SimpleNamespace(id='Qwen/Qwen3.8-27B')]
+        client.models = types.SimpleNamespace(list=lambda: types.SimpleNamespace(data=served))
+        made.append((kwargs, client))
+        return client
 
     fake = types.ModuleType('openai')
-    fake.OpenAI = client_class('openai')
-    fake.AzureOpenAI = client_class('azure')
+    fake.OpenAI = make
     monkeypatch.setitem(sys.modules, 'openai', fake)
     return made
 
@@ -162,23 +153,10 @@ def test_cli_uses_openai_key_from_environment(tmp_path, monkeypatch, fake_openai
     save_path = _cli_layout(tmp_path)
     monkeypatch.setenv('OPENAI_API_KEY', 'sk-test')
     _run_cli(monkeypatch, ['--save_path', str(tmp_path), '--backend', 'openai'])
-    [(kind, kwargs, client)] = fake_openai
-    assert (kind, kwargs) == ('openai', {'api_key': 'sk-test'})
+    [(kwargs, client)] = fake_openai
+    assert kwargs == {'api_key': 'sk-test'}
     assert [c['model'] for c in client.calls] == ['gpt-3.5-turbo']   # only NCT002 is in the update list
     assert os.listdir(save_path) == ['NCT002_gpt_response.json']
-
-
-def test_cli_uses_azure_settings_from_environment(tmp_path, monkeypatch, fake_openai):
-    _cli_layout(tmp_path)
-    for name, value in (('AZURE_OPENAI_API_KEY', 'az-key'), ('OPENAI_API_BASE', 'https://example.invalid'),
-                        ('OPENAI_API_VERSION', '2024-01-01'), ('AZURE_OPENAI_DEPLOYMENT', 'my-deploy')):
-        monkeypatch.setenv(name, value)
-    _run_cli(monkeypatch, ['--save_path', str(tmp_path), '--azure'])
-    [(kind, kwargs, client)] = fake_openai
-    assert kind == 'azure'
-    assert kwargs == {'api_key': 'az-key', 'azure_endpoint': 'https://example.invalid',
-                      'azure_deployment': 'my-deploy', 'api_version': '2024-01-01'}
-    assert [c['model'] for c in client.calls] == ['my-deploy']
 
 
 def test_request_carries_the_filled_prompt_not_the_template(tmp_path):
@@ -215,7 +193,7 @@ def test_vllm_request_options_follow_the_model_card():
 
 def test_hosted_request_options_keep_the_original_temperature():
     assert get_llm_predictions.request_options('openai') == {'temperature': 0.2}
-    assert get_llm_predictions.request_options('azure', temperature=0.5, max_tokens=100) == \
+    assert get_llm_predictions.request_options('openai', temperature=0.5, max_tokens=100) == \
         {'temperature': 0.5, 'max_tokens': 100}
 
 
@@ -245,8 +223,8 @@ def test_cli_vllm_backend_uses_the_local_server(tmp_path, monkeypatch, fake_open
     monkeypatch.delenv('LLM_API_KEY', raising=False)
     _run_cli(monkeypatch, ['--save_path', str(tmp_path), '--base_url', 'http://gpu-box:8000/v1',
                            '--nct_ids', str(ids_file), '--seed', '7', '--max_tokens', '2048'])
-    [(kind, kwargs, client)] = fake_openai
-    assert (kind, kwargs) == ('openai', {'base_url': 'http://gpu-box:8000/v1', 'api_key': 'EMPTY', 'timeout': 10800})
+    [(kwargs, client)] = fake_openai
+    assert kwargs == {'base_url': 'http://gpu-box:8000/v1', 'api_key': 'EMPTY', 'timeout': 10800}
     [call] = client.calls                                 # --nct_ids overrides the update list
     assert call['model'] == 'Qwen/Qwen3.8-27B' and call['seed'] == 7 and call['max_tokens'] == 2048
     assert call['extra_body']['chat_template_kwargs'] == {'enable_thinking': True}   # thinking is on by default
@@ -303,8 +281,8 @@ def test_cli_reasoning_effort_and_no_thinking(tmp_path, monkeypatch, fake_openai
     _cli_layout(tmp_path)
     _run_cli(monkeypatch, ['--save_path', str(tmp_path), '--reasoning_effort', 'medium', '--timeout', '60'])
     _run_cli(monkeypatch, ['--save_path', str(tmp_path), '--no-thinking'])
-    first, second = (client.calls[0] for _, _, client in fake_openai)
+    first, second = (client.calls[0] for _, client in fake_openai)
     assert first['extra_body']['chat_template_kwargs'] == {'enable_thinking': True, 'reasoning_effort': 'medium'}
     assert second['extra_body']['chat_template_kwargs'] == {'enable_thinking': False}
     assert second['temperature'] == 0.7
-    assert fake_openai[0][1]['timeout'] == 60 and fake_openai[1][1]['timeout'] == 10800
+    assert fake_openai[0][0]['timeout'] == 60 and fake_openai[1][0]['timeout'] == 10800

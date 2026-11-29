@@ -6,7 +6,7 @@
 
 - Download the CTTI trial data (the pipe-delimited `studies.txt`, `interventions.txt` and `study_references.txt` files) and pass its folder as `--data_path`.
 - Follow the instructions on this [page](https://support.nlm.nih.gov/knowledgebase/article/KA-05317/en-us) to create an NCBI account and obtain an API key.
-- For step 3, a local model served by [vLLM](https://docs.vllm.ai) (default `Qwen/Qwen3.8-27B`, two 48 GB GPUs per copy in bf16), or an OpenAI key or Azure OpenAI deployment.
+- For step 3, a local model served by [vLLM](https://docs.vllm.ai) (default `Qwen/Qwen3.8-27B`, two 48 GB GPUs per copy in bf16), any other OpenAI-compatible server, or an OpenAI key.
 
 ## Keys
 
@@ -18,7 +18,6 @@ Keys come from command-line flags or environment variables, never from a file in
 | NCBI e-mail (search script only) | `--NCBI_email` | `NCBI_EMAIL` |
 | Local vLLM server (default) | `--base_url` | `LLM_BASE_URL` (default `http://localhost:8000/v1`); `LLM_API_KEY` only if the server requires one |
 | OpenAI (`--backend openai`) | none | `OPENAI_API_KEY` |
-| Azure OpenAI (`--backend azure`) | none | `AZURE_OPENAI_API_KEY`, `OPENAI_API_BASE`, `OPENAI_API_VERSION`, `AZURE_OPENAI_DEPLOYMENT` |
 
 ```bash
 export NCBI_API_KEY=...  NCBI_EMAIL=...
@@ -56,7 +55,7 @@ bash llm_prediction_on_pubmed/serve_local_llm.sh                 # Qwen/Qwen3.8-
 python llm_prediction_on_pubmed/get_llm_predictions.py --save_path <save_path>
 ```
 
-`serve_local_llm.sh` takes `MODEL`, `REVISION` (pin it for a release), `GPUS`, `TP`, `DP` (copies of the model, e.g. `GPUS=0,1,2,3,4,5,6,7 DP=4`) and `PORT`. The script uses the model card's sampling settings for Qwen3.8 with thinking on (`--no-thinking` turns it off; `--reasoning_effort xhigh|medium|low` sets its depth, default the template's `xhigh`), and saves the model's reasoning beside each reply as `<nct_id>_gpt_reasoning.txt`; `--model` picks another served model, `--concurrency` (default 64) sets the requests in flight (keep it near what the server holds at once: queue time counts against `--timeout`, default 3 hours), `--seed` (default 0) fixes sampling, and `--json_mode` (default on) constrains the answer to valid JSON. `--backend openai` or `--backend azure` (or the old `--azure`) uses the hosted APIs with the original temperature of 0.2.
+`serve_local_llm.sh` takes `MODEL`, `REVISION` (pin it for a release), `GPUS`, `TP`, `DP` (copies of the model, e.g. `GPUS=0,1,2,3,4,5,6,7 DP=4`) and `PORT`. The script uses the model card's sampling settings for Qwen3.8 with thinking on (`--no-thinking` turns it off; `--reasoning_effort xhigh|medium|low` sets its depth, default the template's `xhigh`), and saves the model's reasoning beside each reply as `<nct_id>_gpt_reasoning.txt`; `--model` picks another served model, `--concurrency` (default 64) sets the requests in flight (keep it near what the server holds at once: queue time counts against `--timeout`, default 3 hours), `--seed` (default 0) fixes sampling, and `--json_mode` (default on) constrains the answer to valid JSON. `--base_url` points the script at any other OpenAI-compatible server. `--backend openai` uses the hosted OpenAI API with the original temperature of 0.2.
 
 To pilot a model on trials with human labels before a full run, restrict the run with `--nct_ids` and `--responses_dir`, then score it:
 
