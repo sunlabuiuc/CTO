@@ -25,7 +25,7 @@ export NCBI_API_KEY=...  NCBI_EMAIL=...
 
 ## Steps
 
-Every script takes the same `--save_path`; all outputs go under it. `--dev` stops early for a quick test run.
+Every step takes the same `--save_path`; all outputs go under it. `--dev` stops steps 1 to 3 early for a quick test run (the search script accepts it but has no limit).
 
 ### 1. Extract PubMed abstracts
 
@@ -55,7 +55,7 @@ bash llm_prediction_on_pubmed/serve_local_llm.sh                 # Qwen/Qwen3.8-
 python llm_prediction_on_pubmed/get_llm_predictions.py --save_path <save_path>
 ```
 
-`serve_local_llm.sh` takes `MODEL`, `REVISION` (pin it for a release), `GPUS`, `TP`, `DP` (copies of the model, e.g. `GPUS=0,1,2,3,4,5,6,7 DP=4`) and `PORT`. The script uses the model card's sampling settings for Qwen3.8 with thinking on (`--no-thinking` turns it off; `--reasoning_effort xhigh|medium|low` sets its depth, default the template's `xhigh`), and saves the model's reasoning beside each reply as `<nct_id>_gpt_reasoning.txt`; `--model` picks another served model, `--concurrency` (default 64) sets the requests in flight (keep it near what the server holds at once: queue time counts against `--timeout`, default 3 hours), `--seed` (default 0) fixes sampling, and `--json_mode` (default on) constrains the answer to valid JSON. `--base_url` points the script at any other OpenAI-compatible server. `--backend openai` uses the hosted OpenAI API with the original temperature of 0.2.
+`serve_local_llm.sh` takes `MODEL`, `REVISION` (pin it for a release), `GPUS`, `TP`, `PP` (`PP=2 TP=1` syncs the GPUs less, which helps on busy shared GPUs), `DP` (copies of the model, e.g. `GPUS=0,1,2,3,4,5,6,7 DP=4`), `PORT`, `MAX_MODEL_LEN` and `MODEL_ARGS`. The script uses the model card's sampling settings for Qwen3.8 with thinking on (`--no-thinking` turns it off; `--reasoning_effort xhigh|medium|low` sets its depth, default the template's `xhigh`), and saves the model's reasoning beside each reply as `<nct_id>_gpt_reasoning.txt`; `--model` picks another served model, `--concurrency` (default 64) sets the requests in flight (keep it near what the server holds at once: queue time counts against `--timeout`, default 3 hours), `--seed` (default 0) fixes sampling, and `--json_mode` (default on) constrains the answer to valid JSON. `--base_url` points the script at any other OpenAI-compatible server. `--backend openai` uses the hosted OpenAI API with the original temperature of 0.2.
 
 To pilot a model on trials with human labels before a full run, restrict the run with `--nct_ids` and `--responses_dir`, then score it:
 
