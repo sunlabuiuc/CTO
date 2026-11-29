@@ -10,8 +10,6 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-# clinical_trial_linkage/ also has a support_functions.py; drop any cached copy so this folder's is used.
-sys.modules.pop('support_functions', None)
 
 from support_functions import (drug_biologics_nct_ids, extract_similar_pubmed_articles, extract_study_basic_info,
                                filter_articles, parse_date)

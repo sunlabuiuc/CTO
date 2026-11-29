@@ -11,8 +11,6 @@ import pandas as pd
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-# clinical_trial_linkage/ also has a support_functions.py; drop any cached copy so this folder's is used.
-sys.modules.pop('support_functions', None)
 
 import retrieve_top2_abstracts
 
