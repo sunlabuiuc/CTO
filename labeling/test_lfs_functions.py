@@ -528,15 +528,23 @@ def test_parser_defaults_are_unchanged():
     assert lfs.build_parser().parse_args([]).CTO_GOLD_PATH is None
     args = lfs.parse_args(GOLD)
     assert args.LF_EACH_THRESH_PATH == './lf_each_thresh.csv'
-    assert args.CTTI_PATH == '../CTTI/'
+    assert args.data_path == '../CTTI/'
     assert args.HINT_PATH == './clinical-trial-outcome-prediction/data/'
     assert args.label_mode == 'DP'
     assert args.get_thresholds is False
-    assert args.SAVE_PATH == './'
+    assert args.save_path == './'
     assert args.SKIP_LIST is None
     assert args.STOCK_PATH is None and args.AMENDMENTS_PATH is None
     assert args.profile == 'release' and args.profile_overrides == []
     assert {name: getattr(args, name) for name in RELEASE_DEFAULTS} == RELEASE_DEFAULTS
+
+
+@pytest.mark.parametrize('flag, alias, dest', [('--data_path', '--CTTI_PATH', 'data_path'),
+                                               ('--save_path', '--SAVE_PATH', 'save_path')])
+def test_folder_flags_keep_their_old_names_as_aliases(flag, alias, dest):
+    assert getattr(lfs.parse_args(GOLD + [f'{flag}=/new/']), dest) == '/new/'
+    assert getattr(lfs.parse_args(GOLD + [f'{alias}=/old/']), dest) == '/old/'
+    assert getattr(lfs.parse_args(GOLD + [alias, '/old/', flag, '/new/']), dest) == '/new/'   # last one wins
 
 
 def test_release_profile_resolves_to_the_released_defaults():
@@ -718,12 +726,14 @@ def test_script_writes_thresholds_labels_and_run_config(tmp_path):
 
 def test_script_records_the_profile_and_its_resolved_values(tmp_path):
     """--profile v2 with one flag overridden: run_config holds the profile, the resolved values and
-    the overridden flag, and the vote matrix follows the profile (one hint column under dedupe)."""
+    the overridden flag, and the vote matrix follows the profile (one hint column under dedupe).
+    This run uses the new folder flag names; the run above uses the old ones."""
     import json
 
     save = tmp_path / 'out'
-    _run_lfs(tmp_path, ['--get_thresholds=True', '--label_mode=LR', f'--SAVE_PATH={save}/', '--profile=v2',
-                        '--class_balance=.3'] + _write_pipeline_inputs(tmp_path))
+    inputs = [a.replace('--CTTI_PATH=', '--data_path=') for a in _write_pipeline_inputs(tmp_path)]
+    _run_lfs(tmp_path, ['--get_thresholds=True', '--label_mode=LR', f'--save_path={save}/', '--profile=v2',
+                        '--class_balance=.3'] + inputs)
 
     config = json.loads((save / 'run_config_lr.json').read_text())
     assert config['profile'] == 'v2' and config['profile_overrides'] == ['class_balance']

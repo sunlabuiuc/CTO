@@ -1,10 +1,10 @@
 """CTO labeling functions, and the script that combines them into trial outcome labels.
 
-Each ``lf_*`` function reads one AACT table (pipe-separated, under --CTTI_PATH) or one side-input CSV
+Each ``lf_*`` function reads one AACT table (pipe-separated, under --data_path) or one side-input CSV
 and returns a frame whose first two columns are ``nct_id`` and ``lf``: 1 success, 0 failure, -1
 abstain. Run as a script, it optionally tunes per-phase quantile thresholds against TOP labels
 (--get_thresholds), builds one vote matrix per phase (get_lfs), fits a label model (--label_mode),
-scores it against the CTO gold labels and writes the labels to --SAVE_PATH. See README.md.
+scores it against the CTO gold labels and writes the labels to --save_path. See README.md.
 """
 import argparse
 import ast
@@ -346,7 +346,7 @@ def hint_train_lf(path, splits=HINT_SPLITS_LEGACY):
     hint = reorder_columns(hint, ['nct_id', 'lf'])
     return hint
 
-#: Quantile-thresholded labeling functions that read an AACT table under --CTTI_PATH.
+#: Quantile-thresholded labeling functions that read an AACT table under --data_path.
 CTTI_QUANTILE_LFS = {
     'num_sponsors': lf_num_sponsors,
     'num_patients': lf_num_patients,
@@ -642,8 +642,9 @@ def build_parser():
     parser = argparse.ArgumentParser(description='Combine the CTO labeling functions into trial outcome labels.')
     parser.add_argument('--LF_EACH_THRESH_PATH', type=str, default='./lf_each_thresh.csv',
                         help='Per-phase threshold table: written by --get_thresholds=True, read by every run.')
-    parser.add_argument('--CTTI_PATH', type=str, default='../CTTI/',
-                        help='Directory of AACT pipe-delimited tables. Keep the trailing slash.')
+    parser.add_argument('--data_path', '--CTTI_PATH', type=str, default='../CTTI/',
+                        help='Directory of AACT pipe-delimited tables (CTTI flat files). Keep the trailing '
+                             'slash. --CTTI_PATH is the older name and still works.')
     parser.add_argument('--HINT_PATH', type=str, default='./clinical-trial-outcome-prediction/data/',
                         help='TOP/HINT data directory holding phase*_{train,valid,test}.csv.')
     parser.add_argument('--GPT_PATH', type=str, default='../llm_prediction_on_pubmed/pubmed_gpt_outcomes.csv')
@@ -670,7 +671,9 @@ def build_parser():
                              "the hint labeling function.")
     parser.add_argument('--get_thresholds', type=parse_bool, default=False,
                         help='True: recompute --LF_EACH_THRESH_PATH before labeling.')
-    parser.add_argument('--SAVE_PATH', type=str, default="./")
+    parser.add_argument('--save_path', '--SAVE_PATH', type=str, default="./",
+                        help='Output folder for the labels and run_config. --SAVE_PATH is the older name '
+                             'and still works.')
     parser.add_argument('--SKIP_LIST', type=str, default=None,
                         help="Python list literal of vote-matrix columns to leave out, e.g. \"['new_headlines']\".")
     parser.add_argument('--profile', type=str, default='release', choices=list(PROFILES),
@@ -733,10 +736,10 @@ if __name__=='__main__':
     cto_gold = cto_gold[cto_gold['label'] != -1]
     print('cto_gold', cto_gold['label'].value_counts())
 
-    study_df = pd.read_csv(os.path.join(args.CTTI_PATH, 'studies.txt'), sep='|', low_memory=False)
+    study_df = pd.read_csv(os.path.join(args.data_path, 'studies.txt'), sep='|', low_memory=False)
     study_df.dropna(subset=['phase'], inplace=True)
     # only keep drug and biological interventions
-    intervention_df = pd.read_csv(os.path.join(args.CTTI_PATH, 'interventions.txt'), sep='|', low_memory=False)
+    intervention_df = pd.read_csv(os.path.join(args.data_path, 'interventions.txt'), sep='|', low_memory=False)
     intervention_df = intervention_df[intervention_df['intervention_type'].str.lower().isin(['drug', 'biological'])]
     study_df = study_df[study_df['nct_id'].isin(set(intervention_df['nct_id']))]
     # only keep completed studies
@@ -754,13 +757,13 @@ if __name__=='__main__':
 
     stock_path, amendments_path = side_input_paths(args.LABELS_AND_TICKERS_PATH, args.STOCK_PATH, args.AMENDMENTS_PATH)
     if args.get_thresholds:
-        lf_each_thresh = compute_lf_thresholds(hint, study_df, args.CTTI_PATH, amendments_path)
+        lf_each_thresh = compute_lf_thresholds(hint, study_df, args.data_path, amendments_path)
         lf_each_thresh.to_csv(args.LF_EACH_THRESH_PATH, index=False)
 
     # ==== load best thresholds ====
     no_hint = args.label_mode != 'DP' # outside DP mode every threshold function uses the median
     df_list = get_lfs(lf_each_thresh_path=args.LF_EACH_THRESH_PATH,
-                                 path=args.CTTI_PATH,
+                                 path=args.data_path,
                                  HINT_PATH=args.HINT_PATH,
                                  GPT_PATH=args.GPT_PATH,
                                  LINKAGE_PATH=args.LINKAGE_PATH,
@@ -845,14 +848,14 @@ if __name__=='__main__':
         # so the comparison is like-for-like.
         if args.override_mode == 'legacy':
             # apply status lf
-            status_lf = lf_status(path=args.CTTI_PATH)
+            status_lf = lf_status(path=args.data_path)
             status_lf = status_lf[status_lf['lf']!=-1]
             status_mapping = status_lf[['nct_id', 'lf']].set_index('nct_id').to_dict()['lf']
             df2['pred'] = df2.apply(lambda x: status_mapping[x['nct_id']] if x['nct_id'] in status_mapping else x['pred'], axis=1)
             print(df2['pred'].value_counts())
 
             # apply pvalue mapping where pvalue < 0.05 (conservative, some studies may not have pvalues but are still positive)
-            pvalue_lf = lf_pvalues(path=args.CTTI_PATH)
+            pvalue_lf = lf_pvalues(path=args.data_path)
             pvalue_lf = pvalue_lf[pvalue_lf['lf']==1]
             pvalue_mapping = pvalue_lf[['nct_id', 'lf']].set_index('nct_id').to_dict()['lf']
             # map lf == -1 to pvalue lf
@@ -884,7 +887,7 @@ if __name__=='__main__':
     print_scores('all', combined)
 
     # save results
-    os.makedirs(args.SAVE_PATH, exist_ok=True)
+    os.makedirs(args.save_path, exist_ok=True)
 
     # Provenance. Without this, a released label cannot be traced to the configuration that produced
     # it: the label depends on the as-of date, the censoring window, the class-balance prior, whether
@@ -908,7 +911,7 @@ if __name__=='__main__':
         'class_balance': class_balance,
         'skip_list': args.SKIP_LIST,
         'n_hint_cols': int(n_hint_cols),
-        'ctti_path': args.CTTI_PATH,
+        'ctti_path': args.data_path,
         'linkage_path': args.LINKAGE_PATH,
         'cto_gold_path': args.CTO_GOLD_PATH,
         'hint_path': args.HINT_PATH,
@@ -923,10 +926,10 @@ if __name__=='__main__':
         'written_utc': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
     }
     mode = args.label_mode.lower()
-    with open(os.path.join(args.SAVE_PATH, f'run_config_{mode}.json'), 'w') as f:
+    with open(os.path.join(args.save_path, f'run_config_{mode}.json'), 'w') as f:
         json.dump(run_config, f, indent=2)
     print('run config ->', run_config)
 
-    combined.to_csv(os.path.join(args.SAVE_PATH, f'combined_eval_{mode}.csv'), index=False)
+    combined.to_csv(os.path.join(args.save_path, f'combined_eval_{mode}.csv'), index=False)
     for phase_num, phase_df in enumerate(all_combined_full, start=1):
-        phase_df.to_csv(os.path.join(args.SAVE_PATH, f'phase{phase_num}_{mode}.csv'), index=False)
+        phase_df.to_csv(os.path.join(args.save_path, f'phase{phase_num}_{mode}.csv'), index=False)
