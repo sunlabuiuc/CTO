@@ -5,7 +5,6 @@ scikit-learn
 snorkel
 tqdm
 xmltodict
-lxml
 matplotlib
 pytest
 ruff
