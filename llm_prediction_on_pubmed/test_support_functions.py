@@ -1,4 +1,4 @@
-"""Tests for the trial-info, date-parsing, article-filtering and top-2 helpers in support_functions.py."""
+"""Tests for the intervention, trial-info, date-parsing, article-filtering and top-2 helpers in support_functions.py."""
 
 import datetime
 import json
@@ -13,8 +13,31 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # clinical_trial_linkage/ also has a support_functions.py; drop any cached copy so this folder's is used.
 sys.modules.pop('support_functions', None)
 
-from support_functions import (extract_similar_pubmed_articles, extract_study_basic_info, filter_articles,
-                               parse_date)
+from support_functions import (drug_biologics_nct_ids, extract_similar_pubmed_articles, extract_study_basic_info,
+                               filter_articles, parse_date)
+
+
+# ---------- drug_biologics_nct_ids ----------
+
+def test_drug_biologics_nct_ids_keeps_drug_and_biological_rows_in_file_order(tmp_path):
+    path = tmp_path / 'interventions.txt'
+    path.write_text(
+        'id|nct_id|intervention_type|name\n'
+        '1|NCT001|Drug|aspirin\n'
+        '2|NCT002|Device|stent\n'
+        '3|NCT003|Biological|vaccine\n'
+        '4|NCT001|DRUG|placebo\n'
+        '5|NCT004|Behavioral|diet\n'
+        '6|NCT005||unknown\n'
+    )
+    # Case-insensitive match; duplicates are kept; missing types are dropped.
+    assert drug_biologics_nct_ids(str(path)) == ['NCT001', 'NCT003', 'NCT001']
+
+
+def test_drug_biologics_nct_ids_returns_empty_list_when_no_drug_or_biological(tmp_path):
+    path = tmp_path / 'interventions.txt'
+    path.write_text('id|nct_id|intervention_type\n1|NCT010|Procedure\n')
+    assert drug_biologics_nct_ids(str(path)) == []
 
 
 # ---------- extract_study_basic_info ----------

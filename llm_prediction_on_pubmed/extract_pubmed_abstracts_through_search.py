@@ -4,7 +4,7 @@ from tqdm import tqdm
 import os
 import time
 import argparse
-from utils import drug_biologics_nct_ids
+from support_functions import drug_biologics_nct_ids
 from extract_pubmed_abstracts import get_all_data
 
 
