@@ -24,6 +24,8 @@
 #   EMBED_GPU_IDS (0), EMBED_WORKERS (1), LINK_GPU_IDS (0), LINK_WORKERS (1)    linkage stage
 #   AS_OF_DATE (YYYY-MM-DD, default today)       linkage stage; pass it for a reproducible release
 #   TICKERS_PATH (stock_price/tickers.csv)       stocks stage
+#   AMENDMENTS_AS_OF (YYYY-MM-DD)                amendments stage; passed as --as_of, counts only versions
+#     dated on or before that day; 2024-01-01 reproduces the released amendment counts
 #   labels stage: HINT_PATH (the data/ folder of the TOP repository) and CTO_GOLD_PATH are required;
 #     GPT_PATH, LINKAGE_PATH and STUDIES_WITH_NEWS_PATH default to the pubmed, linkage and news outputs
 #     under SAVE_PATH. The stock price and amendments labeling functions read the stocks and amendments
@@ -96,7 +98,8 @@ stage_stocks() {
 
 stage_amendments() {
     need DATA_PATH SAVE_PATH
-    python stock_price/scrape_amendments.py --data_path "$DATA_PATH" --SAVE_PATH "$SAVE_PATH/amendment_counts.csv" --years 2
+    python stock_price/scrape_amendments.py --data_path "$DATA_PATH" --SAVE_PATH "$SAVE_PATH/amendment_counts.csv" --years 2 \
+        ${AMENDMENTS_AS_OF:+--as_of "$AMENDMENTS_AS_OF"}
 }
 
 stage_labels() {
