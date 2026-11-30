@@ -16,6 +16,8 @@
 # Configuration comes from the environment. Secrets are never stored in this file.
 #   DATA_PATH        CTTI flat-file folder (every stage except download)
 #   SAVE_PATH        working folder for intermediate and final outputs
+#   AACT_API_KEY     download stage; an API key from a free account at https://aact.ctti-clinicaltrials.org
+#     (or CTTI_URL, a snapshot link to download instead)
 #   NCBI_API_KEY, NCBI_EMAIL                     pubmed stage
 #   LLM_BASE_URL (http://localhost:8000/v1), LLM_MODEL (Qwen/Qwen3.8-27B), LLM_BACKEND (vllm)   pubmed stage;
 #     LLM_BACKEND=vllm|openai, with OPENAI_API_KEY for openai. For vllm, start the local server first
@@ -41,7 +43,9 @@ need() { for v in "$@"; do [ -n "${!v:-}" ] || { echo "error: set $v (see ./pipe
 
 stage_download() {
     need SAVE_PATH
-    python download_ctti.py --save_path "$SAVE_PATH"
+    [ -n "${AACT_API_KEY:-}${CTTI_URL:-}" ] || { echo "error: set AACT_API_KEY or CTTI_URL (see ./pipeline.sh)" >&2; exit 1; }
+    # download_ctti.py reads AACT_API_KEY from the environment, so the key never appears on a command line.
+    python download_ctti.py --save_path "$SAVE_PATH" ${CTTI_URL:+--url "$CTTI_URL"}
 }
 
 stage_pubmed() {

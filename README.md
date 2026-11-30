@@ -30,6 +30,8 @@ Each module below turns one data source into weak trial outcome labels, called l
 
 ```bash
 ./pipeline.sh                                    # list stages and variables
+export AACT_API_KEY=...                          # from a free account at aact.ctti-clinicaltrials.org
+SAVE_PATH=/data/cto ./pipeline.sh download       # newest CTTI snapshot, saved as /data/cto/CTTI_new.zip
 DATA_PATH=/data/ctti SAVE_PATH=/data/cto ./pipeline.sh linkage
 git clone https://github.com/futianfan/clinical-trial-outcome-prediction   # TOP labels, for HINT_PATH
 # labels from the earlier stages' outputs under SAVE_PATH
