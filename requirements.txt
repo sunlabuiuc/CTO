@@ -5,7 +5,6 @@ openai
 pandas
 scikit_learn
 seaborn
-selenium
 sentence_transformers
 serpapi
 snorkel

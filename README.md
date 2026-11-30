@@ -20,7 +20,7 @@ Each module below turns one data source into weak trial outcome labels, called l
 
 - **[news_headlines](./news_headlines)** searches Google News through SerpAPI for `"<nct_id> clinical trial"`, for every completed Phase 1, 2 or 3 drug or biological trial. It scores the title and snippet of each result with the sentiment model `cardiffnlp/twitter-roberta-base-sentiment-latest` and takes the most common sentiment per trial. A positive or neutral majority votes success, a negative one votes failure, and trials without news abstain.
 
-- **[stock_price](./stock_price)** uses the sponsor's stock price after trial completion. It downloads the daily price history of every sponsor listed in a tickers file from Yahoo Finance. For each trial of those sponsors it computes the 5-day simple moving average (SMA) of the closing price and the slope of that SMA over the 7 trading days after the completion date. A positive slope votes success, and a zero or negative slope votes failure. The folder also holds `scrape_amendments.py`, which counts how often recent trials amended their ClinicalTrials.gov registration, for the amendments LF.
+- **[stock_price](./stock_price)** uses the sponsor's stock price after trial completion. It downloads the daily price history of every sponsor listed in a tickers file from Yahoo Finance. For each trial of those sponsors it computes the 5-day simple moving average (SMA) of the closing price and the slope of that SMA over the 7 trading days after the completion date. A positive slope votes success, and a zero or negative slope votes failure.
 
 - **[labeling](./labeling)** combines the votes of the modules above with LFs that `lfs.py` computes from the ClinicalTrials.gov tables of the CTTI (AACT) export, such as trial status, primary-endpoint p-values, results reporting, and the numbers of sites, patients and adverse events. For the LFs that compare a trial's number with a quantile across trials, it scores quantiles from 0.05 to 0.95 per phase (1, 2 and 3) against the labels of the [TOP](https://github.com/futianfan/clinical-trial-outcome-prediction) benchmark (all three TOP splits by default) and keeps the LFs whose best accuracy is above 0.5. `--label_mode DP` uses each kept LF's most accurate quantile, and the other modes use the median. The released labels come from `--label_mode RF`: a random forest trained on the TOP labels with the other votes as features. By default, the trial status vote and then a significant primary-endpoint p-value take precedence over the model's prediction. A Snorkel label model, majority vote, SVM and logistic regression are also available.
 
@@ -37,14 +37,14 @@ git clone https://github.com/futianfan/clinical-trial-outcome-prediction   # TOP
 # labels from the earlier stages' outputs under SAVE_PATH
 DATA_PATH=/data/ctti SAVE_PATH=/data/cto HINT_PATH=clinical-trial-outcome-prediction/data/ \
   CTO_GOLD_PATH=cto_gold_labels.csv LABEL_MODES="RF DP" ./pipeline.sh labels
-# the release route: stock slopes and amendment counts from the hand-merged file
+# the same, with the released stock slopes instead of the stocks stage output
 DATA_PATH=/data/ctti SAVE_PATH=/data/cto HINT_PATH=clinical-trial-outcome-prediction/data/ \
-  CTO_GOLD_PATH=cto_gold_labels.csv LABELS_AND_TICKERS_PATH=labels_and_tickers.csv ./pipeline.sh labels
+  CTO_GOLD_PATH=cto_gold_labels.csv STOCK_PATH=labels_and_tickers.csv ./pipeline.sh labels
 ```
 
-The labels stage reads the pubmed, linkage, news, stocks and amendments outputs under `SAVE_PATH`; `GPT_PATH`, `LINKAGE_PATH` and `STUDIES_WITH_NEWS_PATH` point it elsewhere. Setting `LABELS_AND_TICKERS_PATH` replaces the stocks and amendments outputs with the hand-merged file the released labels were built from. The two routes can give different amendments votes, as [labeling/README.md](./labeling/README.md) explains. `PROFILE` (default `release`) is passed to `lfs.py --profile`.
+The labels stage reads the pubmed, linkage, news and stocks outputs under `SAVE_PATH`; `GPT_PATH`, `LINKAGE_PATH`, `STUDIES_WITH_NEWS_PATH` and `STOCK_PATH` point it elsewhere. `STOCK_PATH` can be the released `labels_and_tickers.csv`, the file the released labels took their stock slopes from. `PROFILE` (default `release`) is passed to `lfs.py --profile`.
 
-With no flags, every script reproduces the released labels, and the labels stage does so on the release route. Options that change labels (for example `PROFILE=v2`, `lfs.py --lf_polarity abstain` or `extract_outcome_from_trial_linkage.py --censoring_window per_phase`) are opt-in and recorded in `run_config_<mode>.json` next to the labels.
+The released labels also used a labeling function on the number of protocol amendments. It was removed because its source, the ClinicalTrials.gov version history, can only be scraped with a browser, so current runs differ from the release by that labeling function. Everything else is unchanged: with no flags, every script keeps its released behaviour. Options that change labels further (for example `PROFILE=v2`, `lfs.py --lf_polarity abstain` or `extract_outcome_from_trial_linkage.py --censoring_window per_phase`) are opt-in and recorded in `run_config_<mode>.json` next to the labels.
 
 ## Tests
 
