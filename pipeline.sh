@@ -5,7 +5,7 @@
 #   ./pipeline.sh            # prints this help
 #
 # Stages, in pipeline order:
-#   download     download the latest CTTI (AACT) flat files into SAVE_PATH
+#   download     download the newest CTTI (AACT) flat-file snapshot and unpack it into DATA_PATH
 #   pubmed       PubMed abstracts -> top-2 abstracts per trial -> LLM outcome predictions
 #   linkage      trial linkage across phases, outcome extraction, FDA Orange Book matching (GPU)
 #   news         news headlines through SerpAPI, then sentiment (takes weeks at full scale)
@@ -13,7 +13,7 @@
 #   labels       labeling functions and the label model (lfs.py)
 #
 # Configuration comes from the environment. Secrets are never stored in this file.
-#   DATA_PATH        CTTI flat-file folder (every stage except download)
+#   DATA_PATH        CTTI flat-file folder; download unpacks the snapshot here and every other stage reads it
 #   SAVE_PATH        working folder for intermediate and final outputs
 #   AACT_API_KEY     download stage; an API key from a free account at https://aact.ctti-clinicaltrials.org
 #     (or CTTI_URL, a snapshot link to download instead)
@@ -38,10 +38,13 @@ usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
 need() { for v in "$@"; do [ -n "${!v:-}" ] || { echo "error: set $v (see ./pipeline.sh)" >&2; exit 1; }; done; }
 
 stage_download() {
-    need SAVE_PATH
+    need SAVE_PATH DATA_PATH
     [ -n "${AACT_API_KEY:-}${CTTI_URL:-}" ] || { echo "error: set AACT_API_KEY or CTTI_URL (see ./pipeline.sh)" >&2; exit 1; }
     # download_ctti.py reads AACT_API_KEY from the environment, so the key never appears on a command line.
     python download_ctti.py --save_path "$SAVE_PATH" ${CTTI_URL:+--url "$CTTI_URL"}
+    echo "Unpacking the snapshot into $DATA_PATH"
+    mkdir -p "$DATA_PATH"
+    python -m zipfile -e "$SAVE_PATH/CTTI_new.zip" "$DATA_PATH"
 }
 
 stage_pubmed() {
@@ -62,8 +65,15 @@ stage_linkage() {
     need DATA_PATH SAVE_PATH
     echo "Downloading and processing the FDA Orange Book and drug dictionary"
     python clinical_trial_linkage/download_data.py --save_path "$SAVE_PATH"
-    python clinical_trial_linkage/process_drugbank.py --save_path "$SAVE_PATH"
-    python clinical_trial_linkage/create_drug_mapping.py --save_path "$SAVE_PATH"
+    # The DrugBank dump needs an account, so it is saved by hand; without it, use the bundled drug name mapping.
+    if [ -e "$SAVE_PATH/drug_bank/drugbank_all_full_database.xml.zip" ]; then
+        python clinical_trial_linkage/process_drugbank.py --save_path "$SAVE_PATH"
+        python clinical_trial_linkage/create_drug_mapping.py --save_path "$SAVE_PATH"
+    else
+        echo "No DrugBank dump in $SAVE_PATH/drug_bank/; using clinical_trial_linkage/drug_mapping.json"
+        mkdir -p "$SAVE_PATH/drug_bank"
+        cp clinical_trial_linkage/drug_mapping.json "$SAVE_PATH/drug_bank/"
+    fi
     echo "Extracting trial info and trial embeddings"
     python clinical_trial_linkage/extract_trial_info.py --data_path "$DATA_PATH" --save_path "$SAVE_PATH"
     python clinical_trial_linkage/get_embedding_for_trial_linkage.py --save_path "$SAVE_PATH" \
