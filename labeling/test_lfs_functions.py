@@ -15,7 +15,7 @@ import pytest
 
 
 import lfs
-from lfs import (get_lfs, get_lfs_by_name, lf_all_ae, lf_amendments, lf_column_names,
+from lfs import (get_lfs, get_lfs_by_name, lf_all_ae, lf_column_names,
                  lf_death_ae, lf_news_headlines, lf_num_patients, lf_num_sponsors, lf_patient_drop,
                  lf_pvalues, lf_serious_ae, lf_sites, lf_status, lf_stock_price, lf_update_more_recent,
                  reorder_columns)
@@ -166,51 +166,6 @@ def test_status_normalises_case_and_underscores(tmp_path):
 
 # --------------------------------------------------------------------------- side-input CSVs
 
-def test_amendments_votes_success_above_the_quantile(tmp_path):
-    path = _csv(tmp_path / 'labels_and_tickers.csv',
-                [('NCT01', 0), ('NCT02', 3), ('NCT03', 5), ('NCT04', None)],
-                ['nct_id', 'amendment_counts'])
-
-    assert _votes(lf_amendments(path)) == {'NCT01': FAILURE, 'NCT02': FAILURE, 'NCT03': SUCCESS}
-
-
-def test_amendments_reads_the_stage_output_column(tmp_path):
-    """stock_price/scrape_amendments.py writes the count as amendment_count (singular)."""
-    path = _csv(tmp_path / 'amendment_counts.csv', [('NCT01', 0), ('NCT02', 3), ('NCT03', 5)],
-                ['nct_id', 'amendment_count'])
-
-    assert _votes(lf_amendments(path)) == {'NCT01': FAILURE, 'NCT02': FAILURE, 'NCT03': SUCCESS}
-
-
-@pytest.mark.parametrize('columns', [['nct_id', 'n_amendments'], ['nct_id', 'amendment_count', 'amendment_counts']])
-def test_amendments_needs_exactly_one_count_column(tmp_path, columns):
-    path = _csv(tmp_path / 'amendments.csv', [('NCT01',) + (1,) * (len(columns) - 1)], columns)
-    with pytest.raises(ValueError, match='needs exactly one of the columns'):
-        lf_amendments(path)
-
-
-def test_amendments_threshold_counts_rows_so_a_repeated_trial_moves_it(tmp_path):
-    """The hand-merged file repeats a trial once per sponsor with a ticker; the stage output lists
-    it once. The quantile is taken over rows, so the repeat shifts the threshold."""
-    counts = [('NCT01', 1), ('NCT02', 3), ('NCT03', 4), ('NCT04', 6)]
-    merged = _csv(tmp_path / 'labels_and_tickers.csv', counts + [('NCT04', 6)], ['nct_id', 'amendment_counts'])
-    stage = _csv(tmp_path / 'amendment_counts.csv', counts, ['nct_id', 'amendment_count'])
-
-    merged_df = lf_amendments(merged)
-    assert (merged_df['nct_id'] == 'NCT04').sum() == 2, 'the repeated trial keeps both rows'
-    # rows [1, 3, 4, 6, 6] have median 4, trials [1, 3, 4, 6] median 3.5, so NCT03 flips
-    assert _votes(merged_df.drop_duplicates()) == {'NCT01': FAILURE, 'NCT02': FAILURE, 'NCT03': FAILURE,
-                                                   'NCT04': SUCCESS}
-    assert _votes(lf_amendments(stage)) == {'NCT01': FAILURE, 'NCT02': FAILURE, 'NCT03': SUCCESS, 'NCT04': SUCCESS}
-
-
-def test_side_input_paths_prefers_the_stage_outputs():
-    assert lfs.side_input_paths('merged.csv') == ('merged.csv', 'merged.csv')
-    assert lfs.side_input_paths('merged.csv', stock_path='stock.csv') == ('stock.csv', 'merged.csv')
-    assert lfs.side_input_paths('merged.csv', amendments_path='amend.csv') == ('merged.csv', 'amend.csv')
-    assert lfs.side_input_paths(None, 'stock.csv', 'amend.csv') == ('stock.csv', 'amend.csv')
-
-
 def test_stock_price_votes_on_the_sign_of_the_slope(tmp_path):
     path = _csv(tmp_path / 'labels_and_tickers.csv',
                 [('NCT01', 0.5), ('NCT02', -0.2), ('NCT03', 0.0), ('NCT04', None)],
@@ -268,27 +223,27 @@ CTTI_QUANTILE_LFS = {
 def test_get_lfs_by_name_dispatches_ctti_functions_with_the_quantile(name, tmp_path):
     ctti = _ctti(tmp_path)
     _write_ctti(ctti)
-    got = get_lfs_by_name(name, .3, path=ctti, amendments_path='unused')
+    got = get_lfs_by_name(name, .3, path=ctti)
     pd.testing.assert_frame_equal(got, CTTI_QUANTILE_LFS[name](ctti, quantile=.3))
 
 
-def test_get_lfs_by_name_reads_amendments_from_the_tickers_file(tmp_path):
-    path = _csv(tmp_path / 'labels_and_tickers.csv', [('NCT01', 1), ('NCT02', 4), ('NCT03', 9)],
-                ['nct_id', 'amendment_counts'])
-    got = get_lfs_by_name('amendments', .7, path='unused/', amendments_path=path)
-    pd.testing.assert_frame_equal(got, lf_amendments(path, quantile=.7))
+def test_get_lfs_by_name_refuses_the_removed_amendments_function():
+    """A threshold table written before amendments was removed (the released one) has rows for it."""
+    with pytest.raises(ValueError, match="'amendments', a labeling function that was removed"):
+        get_lfs_by_name('amendments', .5, path='unused/')
+    assert 'amendments' not in lfs.THRESHOLD_LFS
 
 
 def test_get_lfs_by_name_reads_pvalues_without_a_quantile(tmp_path):
     ctti = _ctti(tmp_path)
     _write_ctti(ctti)
-    got = get_lfs_by_name('pvalues', .3, path=ctti, amendments_path='unused')
+    got = get_lfs_by_name('pvalues', .3, path=ctti)
     pd.testing.assert_frame_equal(got, lf_pvalues(ctti))
 
 
 def test_get_lfs_by_name_rejects_an_unknown_name():
     with pytest.raises(ValueError, match='unknown labeling function'):
-        get_lfs_by_name('status', .5, path='unused/', amendments_path='unused')
+        get_lfs_by_name('status', .5, path='unused/')
 
 
 # --------------------------------------------------------------------------- threshold selection
@@ -310,21 +265,21 @@ THRESH_ROWS = [
     ('num_sponsors', 2, 0.25, 0.4), ('num_sponsors', 3, 0.5, 0.45),  # never above 0.5: dropped
     ('sites', 1, 0.75, 0.55), ('sites', 1, 0.3, 0.52),
     ('sites', 2, 0.5, 0.5), ('sites', 3, 0.5, 0.3),                  # 0.5 itself is not above chance
-    ('amendments', 1, 0.5, 0.2), ('amendments', 2, 0.5, 0.3), ('amendments', 3, 0.5, 0.9),
+    ('death_ae', 1, 0.5, 0.2), ('death_ae', 2, 0.5, 0.3), ('death_ae', 3, 0.5, 0.9),
 ]
 
 
 def test_select_best_thresholds_keeps_the_most_accurate_quantile_above_chance(tmp_path):
     best = lfs.select_best_thresholds(_thresh_csv(tmp_path, THRESH_ROWS))
     got = sorted(zip(best['lf'], best['phase'], best['quantile']))
-    assert got == [('amendments', '3', '0.5'), ('num_sponsors', '1', '0.25'), ('sites', '1', '0.75')]
+    assert got == [('death_ae', '3', '0.5'), ('num_sponsors', '1', '0.25'), ('sites', '1', '0.75')]
 
 
 def test_select_best_thresholds_skips_a_phase_with_no_rows(tmp_path):
     """--get_thresholds skips a (function, phase) pair whose votes all abstain on the TOP trials, so
     the table can lack a phase; that phase simply gets no threshold-selected function."""
-    best = lfs.select_best_thresholds(_thresh_csv(tmp_path, [('amendments', 3, 0.5, 0.9)]))
-    assert sorted(zip(best['lf'], best['phase'])) == [('amendments', '3')]
+    best = lfs.select_best_thresholds(_thresh_csv(tmp_path, [('death_ae', 3, 0.5, 0.9)]))
+    assert sorted(zip(best['lf'], best['phase'])) == [('death_ae', '3')]
 
 
 # --------------------------------------------------------------------------- get_lfs
@@ -345,9 +300,8 @@ def _get_lfs_inputs(tmp_path):
                       ['nctid', 'outcome']),
         LINKAGE_PATH=_csv(tmp_path / 'linkage.csv', [('NCT02', 'Success'), ('NCT03', 'Recent trial'),
                                                      ('NCT06', 'Not sure')], ['nctid', 'outcome']),
-        LABELS_AND_TICKERS_PATH=_csv(tmp_path / 'tickers.csv',
-                                     [('NCT01', 0.3, 2), ('NCT03', -0.1, 7), ('NCT05', 1.2, 4)],
-                                     ['nct_id', 'Slope', 'amendment_counts']),
+        STOCK_PATH=_csv(tmp_path / 'stock_labels.csv', [('NCT01', 0.3), ('NCT03', -0.1), ('NCT05', 1.2)],
+                        ['nct_id', 'Slope']),
         STUDIES_WITH_NEWS_PATH=_csv(tmp_path / 'news.csv', [('NCT02', 1), ('NCT04', 0)], ['nct_id', 'lf']),
     ), ids
 
@@ -365,7 +319,7 @@ def test_get_lfs_builds_one_vote_matrix_per_phase(tmp_path):
     # threshold-selected functions follow the table's descending sort on the function name
     assert list(phase_dfs[0].columns) == ['nct_id'] + legacy + ['sites', 'num_sponsors']
     assert list(phase_dfs[1].columns) == ['nct_id'] + legacy
-    assert list(phase_dfs[2].columns) == ['nct_id'] + legacy + ['amendments']
+    assert list(phase_dfs[2].columns) == ['nct_id'] + legacy + ['death_ae']
 
     m = _matrix(phase_dfs[0])
     assert list(m.index) == ids
@@ -381,7 +335,8 @@ def test_get_lfs_builds_one_vote_matrix_per_phase(tmp_path):
     # threshold-selected functions use the chosen quantile: sponsors per trial [1, 2, 3, 1, 2, 3]
     assert m['num_sponsors'].tolist() == [0, 1, 1, 0, 1, 1]
     assert m['sites'].tolist() == [0, 0, 1, 1, 0, 0]
-    assert _matrix(phase_dfs[2])['amendments'].tolist() == [0, -1, 1, -1, 0, -1]
+    # deaths per trial [0, 1, 2, 3], median 1.5; NCT05 and NCT06 report none and abstain
+    assert _matrix(phase_dfs[2])['death_ae'].tolist() == [1, 1, 0, 0, -1, -1]
 
 
 def test_get_lfs_no_hint_forces_the_median_threshold(tmp_path):
@@ -423,58 +378,6 @@ def test_get_lfs_names_a_repeated_function_with_a_suffix(tmp_path):
     assert (m['pvalues'] == m['pvalues2']).all()
 
 
-def _split_merged_file(merged_path, tmp_path):
-    """Split a hand-merged labels_and_tickers file into the two stage outputs: stock_labels.csv
-    (nct_id, Slope; stock_price/get_stocks.py) and amendment_counts.csv (nct_id, amendment_count;
-    stock_price/scrape_amendments.py)."""
-    merged = pd.read_csv(merged_path)
-    stock, amend = tmp_path / 'stock_labels.csv', tmp_path / 'amendment_counts.csv'
-    merged[['nct_id', 'Slope']].to_csv(stock, index=False)
-    merged[['nct_id', 'amendment_counts']].rename(columns={'amendment_counts': 'amendment_count'}).to_csv(
-        amend, index=False)
-    return str(stock), str(amend)
-
-
-def test_get_lfs_reads_the_stage_outputs_when_given(tmp_path):
-    inputs, _ = _get_lfs_inputs(tmp_path)
-    thresh = _thresh_csv(tmp_path, THRESH_ROWS)
-    stock = _csv(tmp_path / 'stock_labels.csv', [('NCT02', 'S', 0.4), ('NCT04', 'S', -0.3)],
-                 ['nct_id', 'name', 'Slope'])
-    amend = _csv(tmp_path / 'amendment_counts.csv', [('NCT02', 1), ('NCT04', 9), ('NCT06', 5)],
-                 ['nct_id', 'amendment_count'])
-
-    # with both stage outputs the merged file is not read at all
-    both = get_lfs(lf_each_thresh_path=thresh, **dict(inputs, LABELS_AND_TICKERS_PATH=None),
-                   STOCK_PATH=stock, AMENDMENTS_PATH=amend)
-    assert _matrix(both[0])['stock_price'].tolist() == [-1, 1, -1, 0, -1, -1]
-    assert _matrix(both[2])['amendments'].tolist() == [-1, 0, -1, 1, -1, 0]    # counts [1, 9, 5], median 5
-
-    # one stage output replaces the merged file for its own function only
-    stock_only = get_lfs(lf_each_thresh_path=thresh, STOCK_PATH=stock, **inputs)
-    assert _matrix(stock_only[0])['stock_price'].tolist() == [-1, 1, -1, 0, -1, -1]
-    assert _matrix(stock_only[2])['amendments'].tolist() == [0, -1, 1, -1, 0, -1]
-
-
-def test_stage_outputs_split_from_the_merged_file_reproduce_it(tmp_path):
-    """With no trial repeated in the merged file, both routes give the same threshold table and the
-    same vote matrices."""
-    inputs, ids = _get_lfs_inputs(tmp_path)
-    stock, amend = _split_merged_file(inputs['LABELS_AND_TICKERS_PATH'], tmp_path)
-    thresh = _thresh_csv(tmp_path, THRESH_ROWS)
-
-    release = get_lfs(lf_each_thresh_path=thresh, **inputs)
-    stage = get_lfs(lf_each_thresh_path=thresh, **dict(inputs, LABELS_AND_TICKERS_PATH=None),
-                    STOCK_PATH=stock, AMENDMENTS_PATH=amend)
-    for a, b in zip(release, stage):
-        pd.testing.assert_frame_equal(_matrix(a), _matrix(b))
-
-    hint = lfs.hint_train_lf(inputs['HINT_PATH'])
-    study_df = pd.DataFrame({'nct_id': ids, 'phase': 'Phase 1'})
-    pd.testing.assert_frame_equal(
-        lfs.compute_lf_thresholds(hint, study_df, inputs['path'], inputs['LABELS_AND_TICKERS_PATH'], [.25, .5]),
-        lfs.compute_lf_thresholds(hint, study_df, inputs['path'], amend, [.25, .5]))
-
-
 # --------------------------------------------------------------------------- compute_lf_thresholds
 
 def test_compute_lf_thresholds_scores_each_function_per_phase_against_top(tmp_path):
@@ -482,8 +385,7 @@ def test_compute_lf_thresholds_scores_each_function_per_phase_against_top(tmp_pa
     hint = lfs.hint_train_lf(inputs['HINT_PATH'])
     study_df = pd.DataFrame({'nct_id': ids, 'phase': ['Phase 1'] * 4 + ['Phase 2'] * 2})
 
-    table = lfs.compute_lf_thresholds(hint, study_df, inputs['path'], inputs['LABELS_AND_TICKERS_PATH'],
-                                      quantile_list=[.5])
+    table = lfs.compute_lf_thresholds(hint, study_df, inputs['path'], quantile_list=[.5])
 
     assert list(table.columns) == ['lf', 'phase', 'quantile', '-1.0', '0.0', '1.0', 'positive_perc',
                                    'coverage', 'acc', 'ck']
@@ -503,8 +405,7 @@ def test_threshold_table_round_trips_through_select_best_thresholds(tmp_path):
     hint = lfs.hint_train_lf(inputs['HINT_PATH'])
     study_df = pd.DataFrame({'nct_id': ids, 'phase': 'Phase 1'})
     path = tmp_path / 'lf_each_thresh.csv'
-    lfs.compute_lf_thresholds(hint, study_df, inputs['path'], inputs['LABELS_AND_TICKERS_PATH'],
-                              quantile_list=[.25, .5]).to_csv(path, index=False)
+    lfs.compute_lf_thresholds(hint, study_df, inputs['path'], quantile_list=[.25, .5]).to_csv(path, index=False)
 
     best = lfs.select_best_thresholds(str(path))
     assert set(best['phase']) == {'1'}
@@ -533,14 +434,15 @@ def test_parser_defaults_are_unchanged():
     assert args.get_thresholds is False
     assert args.save_path == './'
     assert args.SKIP_LIST is None
-    assert args.STOCK_PATH is None and args.AMENDMENTS_PATH is None
+    assert args.STOCK_PATH == '../stock_price/stock_labels.csv'
     assert args.profile == 'release' and args.profile_overrides == []
     assert {name: getattr(args, name) for name in RELEASE_DEFAULTS} == RELEASE_DEFAULTS
 
 
 @pytest.mark.parametrize('flag, alias, dest', [('--data_path', '--CTTI_PATH', 'data_path'),
-                                               ('--save_path', '--SAVE_PATH', 'save_path')])
-def test_folder_flags_keep_their_old_names_as_aliases(flag, alias, dest):
+                                               ('--save_path', '--SAVE_PATH', 'save_path'),
+                                               ('--STOCK_PATH', '--LABELS_AND_TICKERS_PATH', 'STOCK_PATH')])
+def test_renamed_flags_keep_their_old_names_as_aliases(flag, alias, dest):
     assert getattr(lfs.parse_args(GOLD + [f'{flag}=/new/']), dest) == '/new/'
     assert getattr(lfs.parse_args(GOLD + [f'{alias}=/old/']), dest) == '/old/'
     assert getattr(lfs.parse_args(GOLD + [alias, '/old/', flag, '/new/']), dest) == '/new/'   # last one wins
@@ -676,9 +578,8 @@ def _write_pipeline_inputs(tmp_path):
         '--LINKAGE_PATH=' + _csv(tmp_path / 'linkage.csv',
                                  [(n, ['Success', 'Failure', 'Not sure'][i % 3]) for i, n in enumerate(ids)],
                                  ['nctid', 'outcome']),
-        '--LABELS_AND_TICKERS_PATH=' + _csv(tmp_path / 'tickers.csv',
-                                            [(n, (i % 5) - 2, i % 4) for i, n in enumerate(ids)],
-                                            ['nct_id', 'Slope', 'amendment_counts']),
+        '--STOCK_PATH=' + _csv(tmp_path / 'stock_labels.csv', [(n, (i % 5) - 2) for i, n in enumerate(ids)],
+                               ['nct_id', 'Slope']),
         '--STUDIES_WITH_NEWS_PATH=' + _csv(tmp_path / 'news.csv', [(n, i % 3 - 1) for i, n in enumerate(ids)],
                                            ['nct_id', 'lf']),
         '--CTO_GOLD_PATH=' + _csv(tmp_path / 'gold.csv', gold, ['nct_id', 'labels', 'phase']),
@@ -697,15 +598,17 @@ def _run_lfs(tmp_path, args):
 
 
 def test_script_writes_thresholds_labels_and_run_config(tmp_path):
-    """Run lfs.py as the shell scripts do (--get_thresholds=True), in LR mode to keep it quick."""
+    """Run lfs.py as the shell scripts do (--get_thresholds=True), in LR mode to keep it quick.
+    This run uses the old flag names (--CTTI_PATH, --SAVE_PATH, --LABELS_AND_TICKERS_PATH)."""
     import json
 
     save = tmp_path / 'out'
-    _run_lfs(tmp_path, ['--get_thresholds=True', '--label_mode=LR', f'--SAVE_PATH={save}/']
-             + _write_pipeline_inputs(tmp_path))
+    inputs = [a.replace('--STOCK_PATH=', '--LABELS_AND_TICKERS_PATH=') for a in _write_pipeline_inputs(tmp_path)]
+    _run_lfs(tmp_path, ['--get_thresholds=True', '--label_mode=LR', f'--SAVE_PATH={save}/'] + inputs)
 
     table = pd.read_csv(tmp_path / 'lf_each_thresh.csv')
     assert set(table['lf']) <= set(lfs.THRESHOLD_LFS) and set(table['phase']) <= {1, 2, 3}
+    assert 'amendments' not in set(table['lf'])
 
     legacy = lf_column_names(dedupe_lfs=False)
     for phase in '123':
@@ -721,12 +624,14 @@ def test_script_writes_thresholds_labels_and_run_config(tmp_path):
     assert config['hint_splits'] == ['train', 'valid', 'test'] and config['class_balance'] == [.4, .4, .4]
     assert config['profile'] == 'release' and config['profile_overrides'] == []
     assert (config['lf_duplication'], config['lf_polarity'], config['override_mode']) == ('legacy',) * 3
+    assert config['stock_path'] == str(tmp_path / 'stock_labels.csv')
+    assert not {'amendments_path', 'labels_and_tickers_path'} & set(config)
 
 
 def test_script_records_the_profile_and_its_resolved_values(tmp_path):
     """--profile v2 with one flag overridden: run_config holds the profile, the resolved values and
     the overridden flag, and the vote matrix follows the profile (one hint column under dedupe).
-    This run uses the new folder flag names; the run above uses the old ones."""
+    This run uses the new flag names; the run above uses the old ones."""
     import json
 
     save = tmp_path / 'out'
@@ -741,34 +646,3 @@ def test_script_records_the_profile_and_its_resolved_values(tmp_path):
     assert config['n_hint_cols'] == 1
     dedupe = lf_column_names(dedupe_lfs=True)
     assert list(pd.read_csv(save / 'phase1_lr.csv').columns[1:1 + len(dedupe)]) == dedupe
-
-
-LR_OUTPUTS = ['lf_each_thresh.csv', 'phase1_lr.csv', 'phase2_lr.csv', 'phase3_lr.csv', 'combined_eval_lr.csv']
-
-
-def test_script_stage_outputs_reproduce_the_merged_file_route(tmp_path):
-    """Give lfs.py the stocks and amendments stage outputs instead of the merged file. Split from a
-    merged file that repeats no trial, they reproduce its outputs byte for byte, and run_config
-    records which file each function read."""
-    import json
-
-    inputs = _write_pipeline_inputs(tmp_path)
-    merged = str(tmp_path / 'tickers.csv')
-    stock, amend = _split_merged_file(merged, tmp_path)
-    routes = {
-        'release': inputs,
-        'stage': [a for a in inputs if not a.startswith('--LABELS_AND_TICKERS_PATH=')]
-                 + [f'--STOCK_PATH={stock}', f'--AMENDMENTS_PATH={amend}'],
-    }
-    for name, args in routes.items():
-        (tmp_path / name).mkdir()
-        _run_lfs(tmp_path, args + ['--get_thresholds=True', '--label_mode=LR', f'--SAVE_PATH={tmp_path / name}/',
-                                   f'--LF_EACH_THRESH_PATH={tmp_path / name / "lf_each_thresh.csv"}'])
-
-    for f in LR_OUTPUTS:
-        assert (tmp_path / 'release' / f).read_bytes() == (tmp_path / 'stage' / f).read_bytes(), f
-    release = json.loads((tmp_path / 'release' / 'run_config_lr.json').read_text())
-    stage = json.loads((tmp_path / 'stage' / 'run_config_lr.json').read_text())
-    assert release['labels_and_tickers_path'] == release['stock_path'] == release['amendments_path'] == merged
-    assert stage['labels_and_tickers_path'] is None
-    assert (stage['stock_path'], stage['amendments_path']) == (stock, amend)
