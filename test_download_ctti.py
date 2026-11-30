@@ -7,9 +7,8 @@ import sys
 import urllib.error
 import urllib.request
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import pytest  # noqa: E402
+import pytest
 
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'download_ctti.py')

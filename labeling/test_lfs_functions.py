@@ -13,10 +13,9 @@ import sys
 import pandas as pd
 import pytest
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import lfs  # noqa: E402
-from lfs import (get_lfs, get_lfs_by_name, lf_all_ae, lf_amendments, lf_column_names,  # noqa: E402
+import lfs
+from lfs import (get_lfs, get_lfs_by_name, lf_all_ae, lf_amendments, lf_column_names,
                  lf_death_ae, lf_news_headlines, lf_num_patients, lf_num_sponsors, lf_patient_drop,
                  lf_pvalues, lf_serious_ae, lf_sites, lf_status, lf_stock_price, lf_update_more_recent,
                  reorder_columns)

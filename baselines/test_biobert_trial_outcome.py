@@ -2,13 +2,12 @@ import os
 import sys
 import types
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import numpy as np  # noqa: E402
-import pandas as pd  # noqa: E402
-import pytest  # noqa: E402
+import numpy as np
+import pandas as pd
+import pytest
 
-import biobert_trial_outcome as bt  # noqa: E402
+import biobert_trial_outcome as bt
 
 Y_TRUE = np.array([0, 1] * 15, dtype=float)
 Y_PROB = np.array([0.225, 0.87, 0.439, 0.659, 0.094, 0.394, 0.035, 0.82, 0.361, 0.725, 0.012, 0.882, 0.499, 0.427,

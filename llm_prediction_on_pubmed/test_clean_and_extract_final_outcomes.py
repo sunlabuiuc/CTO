@@ -9,7 +9,6 @@ import pandas as pd
 import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
 
 import clean_and_extract_final_outcomes
 

@@ -10,13 +10,11 @@ test_linkage_censoring.py covers the per-trial censoring rule on its own.
 import json
 import os
 import pickle
-import sys
 from datetime import datetime
 
 import numpy as np
 import pandas as pd
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from extract_outcome_from_trial_linkage import build_parser, get_trial_linkage_weak_outcome_labels
 

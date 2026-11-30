@@ -7,14 +7,11 @@ shaped like xmltodict output.
 """
 
 import json
-import os
-import sys
 import zipfile
 
 import pandas as pd
 import pytest
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from process_drugbank import as_list, keep_drugs_in_orange_book, main, parse_drugbank
 

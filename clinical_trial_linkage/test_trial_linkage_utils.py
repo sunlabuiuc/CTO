@@ -6,14 +6,11 @@ get_top_k_ancestors needs torch and sentence_transformers and is skipped without
     pytest clinical_trial_linkage/test_trial_linkage_utils.py
 """
 
-import os
 import pickle
-import sys
 
 import numpy as np
 import pytest
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from trial_linkage_utils import (PHASE_GROUPS, clean_string, create_connected_phase_dict, create_passage,
                                  drug_biologics_nct_ids, get_sub_search_group, group_trials_by_phase,

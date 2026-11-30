@@ -10,7 +10,6 @@ import sys
 import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
 
 from get_embedding_for_trial_linkage import INFO_LIST, build_parser, embed_trial, word_segments
 

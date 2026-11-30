@@ -8,14 +8,11 @@ get_trial_linkage_weak_outcome_labels, so it can be tested without the linkage f
     pytest clinical_trial_linkage/test_linkage_censoring.py
 """
 
-import os
-import sys
 
 import pandas as pd
 import pytest
 
 # Importable when pytest is run from the repository root, not only from this folder.
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from extract_outcome_from_trial_linkage import (LEGACY_CENSORING_WINDOW, PER_PHASE_CENSORING_WINDOW_DAYS,
                                                 link_outcome)

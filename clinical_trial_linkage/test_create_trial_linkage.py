@@ -4,10 +4,7 @@ models; its ranking step is tested in test_trial_linkage_utils.py.
     pytest clinical_trial_linkage/test_create_trial_linkage.py
 """
 
-import os
-import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from create_trial_linkage import INFO_LIST, INFO_WEIGHTS, PHASE_CONNECT, build_parser
 from get_embedding_for_trial_linkage import INFO_LIST as EMBEDDED_FIELDS

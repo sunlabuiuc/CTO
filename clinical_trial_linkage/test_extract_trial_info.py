@@ -4,10 +4,7 @@
 """
 
 import json
-import os
-import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import extract_trial_info
 from extract_trial_info import build_parser, extract_features_trial_info, map_drug_names_wrapper, read_pipe_file

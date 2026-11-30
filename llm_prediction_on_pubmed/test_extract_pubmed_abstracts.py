@@ -12,7 +12,6 @@ import types
 import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
 
 import extract_pubmed_abstracts
 from extract_pubmed_abstracts import get_all_data, get_data

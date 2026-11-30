@@ -3,13 +3,10 @@
     pytest clinical_trial_linkage/test_evaluate_top.py
 """
 
-import os
-import sys
 
 import pandas as pd
 import pytest
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from evaluate_top import build_parser, eval_TOP
 

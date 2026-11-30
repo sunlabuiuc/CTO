@@ -8,11 +8,9 @@ end-to-end run of match_FDA_approvals_main on a tiny save_path.
 
 import json
 import os
-import sys
 
 import pandas as pd
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from match_fda_approvals import (DEFAULT_APPROVAL_LAG_ALLOWANCE_DAYS, build_parser,
                                  get_sub_search_group_FDA_approval, match_FDA_approval_to_trials,

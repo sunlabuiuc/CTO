@@ -10,14 +10,11 @@ with the least evidence available.
     pytest labeling/test_lfs.py
 """
 
-import os
-import sys
 
 import pandas as pd
 import pytest
 
 # Importable when pytest is run from the repository root, not only from this folder.
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from lfs import (count_hint_cols, hint_train_lf, lf_column_names, lf_gpt, lf_linkage, lf_pvalues,
                  lf_results_reported, lf_status, linkage_provenance, split_hint_supervision)
