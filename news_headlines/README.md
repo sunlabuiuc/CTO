@@ -4,7 +4,7 @@
 
 ## Prerequisites
 
-- The CTTI (AACT) flat files from the [AACT snapshots page](https://aact.ctti-clinicaltrials.org/snapshots) (free sign-in required). The script reads `studies.txt.zip` and `interventions.txt.zip` from the folder passed as `--data_path` (the old name `--CTTI_PATH` still works).
+- The CTTI (AACT) flat files from the [AACT snapshots page](https://aact.ctti-clinicaltrials.org/snapshots) (free sign-in required). The script reads `studies.txt` and `interventions.txt` from the folder passed as `--data_path` (the old name `--CTTI_PATH` still works).
 - A SerpAPI key for `get_news`, supplied through the `SERPAPI_API_KEY` environment variable. The script stops right away if it is not set.
 - `pip install serpapi` for `get_news`, and `transformers` plus `torch` for `process_news`.
 

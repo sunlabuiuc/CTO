@@ -35,8 +35,8 @@ def ctti_frames():
 def write_ctti(ctti_dir):
     os.makedirs(ctti_dir, exist_ok=True)
     studies, interventions = ctti_frames()
-    studies.to_csv(os.path.join(ctti_dir, 'studies.txt.zip'), sep='|', index=False, compression='zip')
-    interventions.to_csv(os.path.join(ctti_dir, 'interventions.txt.zip'), sep='|', index=False, compression='zip')
+    studies.to_csv(os.path.join(ctti_dir, 'studies.txt'), sep='|', index=False)
+    interventions.to_csv(os.path.join(ctti_dir, 'interventions.txt'), sep='|', index=False)
 
 
 def fake_sentiment(text):
