@@ -26,23 +26,52 @@ Each module below turns one data source into weak trial outcome labels, called l
 
 ## Running the pipeline
 
-`pipeline.sh` runs any subset of the stages in order. It is configured through environment variables, and API keys are read from the environment only.
+`pipeline.sh` runs the stages you name, in the order given. Settings come from environment variables, and API keys are read from the environment only. `./pipeline.sh` with no arguments lists every variable.
+
+### Stages
+
+| Stage | Needs | Writes, under `SAVE_PATH` |
+| --- | --- | --- |
+| `download` | `AACT_API_KEY`, an API key from a free account at [aact.ctti-clinicaltrials.org](https://aact.ctti-clinicaltrials.org) | `CTTI_new.zip`, the newest CTTI snapshot, unpacked into `DATA_PATH` |
+| `pubmed` | `NCBI_API_KEY` and `NCBI_EMAIL`; a local model server started with `llm_prediction_on_pubmed/serve_local_llm.sh` (two 48 GB GPUs), or `LLM_BACKEND=openai` with `OPENAI_API_KEY` | `llm_predictions_on_pubmed/pubmed_gpt_outcomes.csv` |
+| `linkage` | a GPU; the DrugBank dump in `SAVE_PATH/drug_bank/` if you have one (otherwise the bundled `clinical_trial_linkage/drug_mapping.json` is used); `AS_OF_DATE` for a fixed cutoff | `clinical_trial_linkage/trial_linkages/outcome_labels/Merged_all_trial_linkage_outcome_df__FDA_updated.csv` |
+| `news` | `SERPAPI_API_KEY`; weeks at full scale | `news_headlines/news_lfs.csv` |
+| `stocks` | `stock_price/tickers.csv` with sponsor names and tickers (see [stock_price](./stock_price)), or `TICKERS_PATH` | `stock_labels.csv` |
+| `labels` | `HINT_PATH`, the `data/` folder of the [TOP repository](https://github.com/futianfan/clinical-trial-outcome-prediction); `CTO_GOLD_PATH`, the human gold labels; the outputs of `pubmed`, `linkage`, `news` and `stocks` | `phase{1,2,3}_<mode>.csv` (the labels), `combined_eval_<mode>.csv`, `run_config_<mode>.json`, `lf_each_thresh.csv` |
+
+### A full run
 
 ```bash
-./pipeline.sh                                    # list stages and variables
-export AACT_API_KEY=...                          # from a free account at aact.ctti-clinicaltrials.org
-SAVE_PATH=/data/cto ./pipeline.sh download       # newest CTTI snapshot, saved as /data/cto/CTTI_new.zip
-DATA_PATH=/data/ctti SAVE_PATH=/data/cto ./pipeline.sh linkage
-git clone https://github.com/futianfan/clinical-trial-outcome-prediction   # TOP labels, for HINT_PATH
-# labels from the earlier stages' outputs under SAVE_PATH
-DATA_PATH=/data/ctti SAVE_PATH=/data/cto HINT_PATH=clinical-trial-outcome-prediction/data/ \
-  CTO_GOLD_PATH=cto_gold_labels.csv LABEL_MODES="RF DP" ./pipeline.sh labels
-# the same, with the released stock slopes instead of the stocks stage output
-DATA_PATH=/data/ctti SAVE_PATH=/data/cto HINT_PATH=clinical-trial-outcome-prediction/data/ \
-  CTO_GOLD_PATH=cto_gold_labels.csv STOCK_PATH=labels_and_tickers.csv ./pipeline.sh labels
+pip install -r requirements.txt
+export DATA_PATH=/data/cto/ctti SAVE_PATH=/data/cto          # CTTI tables, and every output
+export AACT_API_KEY=... NCBI_API_KEY=... NCBI_EMAIL=... SERPAPI_API_KEY=...
+
+./pipeline.sh download
+bash llm_prediction_on_pubmed/serve_local_llm.sh &          # Qwen/Qwen3.8-27B through vLLM on GPUs 0,1
+./pipeline.sh pubmed linkage news stocks
+
+git clone https://github.com/futianfan/clinical-trial-outcome-prediction
+wget https://huggingface.co/datasets/chufangao/CTO/resolve/main/human_labels_2020_2024/human_labels_2020_2024.csv
+HINT_PATH=clinical-trial-outcome-prediction/data/ CTO_GOLD_PATH=human_labels_2020_2024.csv \
+  LABEL_MODES="RF DP" ./pipeline.sh labels
 ```
 
-The labels stage reads the pubmed, linkage, news and stocks outputs under `SAVE_PATH`; `GPT_PATH`, `LINKAGE_PATH`, `STUDIES_WITH_NEWS_PATH` and `STOCK_PATH` point it elsewhere. `STOCK_PATH` can be the released `labels_and_tickers.csv`, the file the released labels took their stock slopes from. `PROFILE` (default `release`) is passed to `lfs.py --profile`.
+The labels land in `SAVE_PATH/phase{1,2,3}_rf.csv` (and `_dp.csv` for DP); the released labels are the RF ones. The first label mode tunes the per-phase thresholds into `lf_each_thresh.csv`, and later modes reuse them. Stop the model server once the `pubmed` stage is done.
+
+### Reusing released inputs
+
+The slow or paid stages can be replaced by the files released on [Hugging Face](https://huggingface.co/datasets/chufangao/CTO). Download a file and point the labels stage at it:
+
+| Instead of | Set | Released file |
+| --- | --- | --- |
+| `download` | `DATA_PATH` | `CTTI.zip`; it unpacks into a `CTTI/` folder, which is the `DATA_PATH` |
+| `linkage` | `LINKAGE_PATH` | `Merged_all_trial_linkage_outcome_df__FDA_updated/Merged_all_trial_linkage_outcome_df__FDA_updated.csv` |
+| `news` | `STUDIES_WITH_NEWS_PATH` | `news_lfs/news_lfs.csv` |
+| `stocks` | `STOCK_PATH` | `labels_and_tickers/labels_and_tickers.csv` (only its `nct_id` and `Slope` columns are read) |
+
+The released `pubmed_gpt_outcomes.csv` predates the prompt fix in `get_llm_predictions.py`, so rerun the `pubmed` stage instead of reusing it. `GPT_PATH` points the labels stage at another copy.
+
+### Differences from the release
 
 The released labels also used a labeling function on the number of protocol amendments. It was removed because its source, the ClinicalTrials.gov version history, can only be scraped with a browser, so current runs differ from the release by that labeling function. Everything else is unchanged: with no flags, every script keeps its released behaviour. Options that change labels further (for example `PROFILE=v2`, `lfs.py --lf_polarity abstain` or `extract_outcome_from_trial_linkage.py --censoring_window per_phase`) are opt-in and recorded in `run_config_<mode>.json` next to the labels.
 
