@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- The CTTI (AACT) pipe-delimited flat files, in the folder passed as `--data_path` (`--CTTI_PATH` is the old name and still works). AACT lists its snapshots to signed-in users at [aact.ctti-clinicaltrials.org](https://aact.ctti-clinicaltrials.org); `download_ctti.py --url <snapshot link>` at the repository root downloads one.
+- The CTTI (AACT) pipe-delimited flat files, in the folder passed as `--data_path` (`--CTTI_PATH` is the old name and still works). AACT lists its snapshots at [aact.ctti-clinicaltrials.org/snapshots](https://aact.ctti-clinicaltrials.org/snapshots), which needs a free sign-in; `download_ctti.py --url <snapshot link>` at the repository root downloads one.
 - `pip install yfinance` for `get_stocks.py`; `pip install selenium` and Firefox for `scrape_amendments.py`.
 
 ## Stock price slopes: `get_stocks.py`
