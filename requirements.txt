@@ -3,6 +3,7 @@ matplotlib
 numpy
 openai
 pandas
+requests
 scikit_learn
 seaborn
 sentence_transformers
