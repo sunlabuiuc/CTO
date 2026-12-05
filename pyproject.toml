@@ -16,10 +16,11 @@ testpaths = [
     "stock_price",
     "baselines",
     "tutorials",
+    "primary_endpoint",
     "test_download_ctti.py",
 ]
 # Each script imports its neighbours by bare name, as when run as `python <dir>/<script>.py`; these
 # folders give the tests the same imports.
 pythonpath = [".", "labeling", "clinical_trial_linkage", "llm_prediction_on_pubmed", "news_headlines",
-              "stock_price", "baselines", "tutorials"]
+              "stock_price", "baselines", "tutorials", "primary_endpoint"]
 addopts = "-q --import-mode=importlib"
