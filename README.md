@@ -24,6 +24,10 @@ Each module below turns one data source into weak trial outcome labels, called l
 
 - **[labeling](./labeling)** combines the votes of the modules above with LFs that `lfs.py` computes from the ClinicalTrials.gov tables of the CTTI (AACT) export, such as trial status, primary-endpoint p-values, results reporting, and the numbers of sites, patients and adverse events. For the LFs that compare a trial's number with a quantile across trials, it scores quantiles from 0.05 to 0.95 per phase (1, 2 and 3) against the labels of the [TOP](https://github.com/futianfan/clinical-trial-outcome-prediction) benchmark (all three TOP splits by default) and keeps the LFs whose best accuracy is above 0.5. `--label_mode DP` uses each kept LF's most accurate quantile, and the other modes use the median. The released labels come from `--label_mode RF`: a random forest trained on the TOP labels with the other votes as features. By default, the trial status vote and then a significant primary-endpoint p-value take precedence over the model's prediction. A Snorkel label model, majority vote, SVM and logistic regression are also available.
 
+## Primary-endpoint labels
+
+**[primary_endpoint](./primary_endpoint)** labels trials by whether they met their primary endpoint, from the p-values they posted on ClinicalTrials.gov, and trains outcome models on that label: a model on registration fields and HINT, each trained on TOP's label or on the endpoint label. It includes the training, development and fresh trial lists, and the evaluation.
+
 ## Running the pipeline
 
 `pipeline.sh` runs the stages you name, in the order given. Settings come from environment variables, and API keys are read from the environment only. `./pipeline.sh` with no arguments lists every variable.
